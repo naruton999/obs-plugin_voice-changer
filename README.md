@@ -210,7 +210,51 @@ C:\ProgramData\obs-studio\plugins\obs-plugin_voice-changer\
 #### 注意
 
 - 署名なしのため、SmartScreen の警告が出る場合がある。zip のプロパティで「ブロックの解除」を行う。
-- CI は GitHub Actions の手動実行（`Windows Build` / `macOS Build`）。artifact 自体が zip なので、ダウンロードして 1 回展開すると `obs-plugin_voice-changer/`（macOS は `.plugin`）が入っている。
+- CI は GitHub Actions。手動実行（`Windows Build` / `macOS Build`）と、`v*` タグ push による自動リリース（`Release`）がある。`Release` の配布物は macOS が `.plugin` の zip、Windows が配置用 zip。
+
+## リリース
+
+`v*` タグを push すると `Release` ワークフローが macOS arm64 / Windows x64 をビルドし、
+両方成功した場合だけ GitHub Releases に公開する。
+
+### 手順
+
+1. ルート `Cargo.toml` の `version` を更新し、`cargo build` などで `Cargo.lock` も更新してコミットする。
+2. `master` へ merge する（タグ時点のコミットにワークフロー定義が必要）。
+3. タグを作成して push する。
+
+   ```bash
+   git tag -a v0.1.0 -m "v0.1.0"
+   git push origin v0.1.0
+   ```
+
+4. Actions の `Release` が成功し、Releases に 3 ファイルが添付されたことを確認する。
+
+| 添付ファイル | 内容 |
+|---|---|
+| `obs-plugin_voice-changer-macos-arm64.zip` | `.plugin` バンドル |
+| `obs-plugin_voice-changer-windows-x64.zip` | OBS 33 以降の新配置用フォルダ |
+| `SHA256SUMS.txt` | 上記 zip の SHA-256 |
+
+タグと `Cargo.toml` の `version` が一致しない場合、ビルド前に失敗する。
+`-` を含むタグ（例 `v0.2.0-rc1`）はプレリリースとして公開される。
+
+### ダウンロード後の確認
+
+```bash
+shasum -a 256 -c SHA256SUMS.txt
+```
+
+### macOS の Gatekeeper 対策
+
+Release の macOS 版は ad-hoc 署名のみで公証していない。展開後に OBS がプラグインを
+読み込まない場合は、quarantine 属性を解除する。
+
+```bash
+xattr -dr com.apple.quarantine ~/Library/Application\ Support/obs-studio/plugins/obs-plugin_voice-changer.plugin
+```
+
+システム全体へ配置した場合は `~/Library` を `/Library` に読み替える。
 
 ## ライセンス
 
