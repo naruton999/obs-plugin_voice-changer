@@ -427,9 +427,10 @@ macOS:
 
 | 項目 | 内容 |
 |---|---|
-| Windows | GitHub Actions `windows-latest` |
-| macOS | GitHub Actions `macos-latest` |
-| 実行タイミング | **手動（`workflow_dispatch`）のみ** |
+| Windows | GitHub Actions `windows-2022` |
+| macOS | GitHub Actions `macos-15` |
+| 実行タイミング | 手動（`workflow_dispatch`）＋ `v*` タグ push |
+| Release | `v*` タグ push で macOS / Windows の両ビルド成功時に自動作成。zip と `SHA256SUMS.txt` を添付 |
 | 対象 OBS | 32.2.1 以上 |
 
 ### 8.5 署名

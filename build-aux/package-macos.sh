@@ -22,6 +22,17 @@ esac
 OUT="$ROOT/dist/obs-plugin_voice-changer.plugin"
 LIB="$ROOT/target/$TARGET_DIR/libobs_filter.dylib"
 
+VERSION="${PLUGIN_VERSION:-}"
+if [ -z "$VERSION" ]; then
+  VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/Cargo.toml" | head -n 1)"
+fi
+if [ -z "$VERSION" ]; then
+  echo "could not determine version (set PLUGIN_VERSION)" >&2
+  exit 1
+fi
+# CFBundleVersion must be period-separated integers; drop any pre-release suffix.
+BUNDLE_VERSION="${VERSION%%-*}"
+
 (
   cd "$ROOT"
   cargo build -p obs-filter --profile "$PROFILE"
@@ -32,7 +43,7 @@ mkdir -p "$OUT/Contents/MacOS" "$OUT/Contents/Resources/presets"
 cp "$LIB" "$OUT/Contents/MacOS/obs-plugin_voice-changer"
 cp "$ROOT"/presets/*.toml "$OUT/Contents/Resources/presets/"
 
-cat > "$OUT/Contents/Info.plist" <<'PLIST'
+cat > "$OUT/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -52,9 +63,9 @@ cat > "$OUT/Contents/Info.plist" <<'PLIST'
   <key>CFBundlePackageType</key>
   <string>BNDL</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.1.0</string>
+  <string>${VERSION}</string>
   <key>CFBundleVersion</key>
-  <string>0.1.0</string>
+  <string>${BUNDLE_VERSION}</string>
   <key>CFBundleSupportedPlatforms</key>
   <array>
     <string>MacOSX</string>
