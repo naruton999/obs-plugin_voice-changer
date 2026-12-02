@@ -86,7 +86,8 @@ OBS 音声スレッド
 │  ├─ vc-core/                 # DSP 本体（FFI なし・テスト可能）
 │  └─ obs-filter/              # libobs バインディング + filter_audio（cdylib）
 ├─ presets/
-│  └─ standard-female.toml
+│  └─ general-female.toml
+│  └─ general-male.toml
 ├─ data/obs-plugins/<module>/
 │  ├─ presets/
 │  └─ locale/
@@ -116,7 +117,7 @@ OBS 固有の都合（ブロック長・チャンネル配置）を持ち込ま�
 | 形式 | planar f32（`obs_audio_data.data[ch]`） |
 | フレーム数 | 可変（64〜2048 を想定。固定前提にしない） |
 | チャンネル | 1ch / 2ch |
-| 2ch の扱い | 同一またはニアモノラル（相関 0.98 以上）は Mid を 1 回処理して左右へ複製。大きく異なる場合のみチャンネルごとに処理 |
+| 2ch の扱い | Mid を 1 回処理して左右へ複製（ボイスチェンジャーはモノラル効果。左右別処理は位相ずれ・揺れの原因になる） |
 | サンプルレート | 48kHz 既定、44.1kHz も対応。処理は ms 基準 |
 | タイムスタンプ | `obs_audio_data.timestamp` は変更しない |
 
@@ -180,11 +181,40 @@ in ─► InputGain ─► HPF ─► Gate(既定 OFF) ─► Pitch(WSOLA 既定
 | OutGain | 出力ゲイン | -24〜+24 dB | 0 dB |
 | SoftClip | 閾値 | -1 dBFS 固定（ルックアヘッドなし） | 固定 |
 
-### 4.3 Pitch（位相ロック付きフェーズボコーダ / WSOLA）
+### 4.3 Pitch（PSOLA / 位相ロック付きフェーズボコーダ / WSOLA）
 
-既定は WSOLA（時間伸縮＋リサンプル、正規化相関、Catmull-Rom 補間）。
-高品質が必要な場合は位相ロック付きフェーズボコーダ（FFT 2048 点 / hop 512 /
-トランジェントで位相リセット）へ切り替えられる。下表は WSOLA の値。
+既定は PSOLA（`general-female`）。F0 追跡、固定ピッチマーク、2 周期グレインの重畳で
+ピッチを変え、グレインのリサンプルでフォルマントを独立に動かす。
+独立 STFT フォルマント段を使わないため、二重声感が出にくい。
+
+| 項目 | 値 |
+|---|---|
+| 方式 | PSOLA（pitch-synchronous overlap-add） |
+| F0 解析 | 40ms 窓 / 10ms ホップ、500Hz 低域通過、正規化自己相関 |
+| F0 平滑化 | 前後 2 フレームのメディアン |
+| ピッチマーク | F0 から固定間隔 |
+| グレイン | 入力 2 周期、Hann |
+| フォルマント | グレインを `2^(formant/12)` でリサンプル |
+| 遅延（48kHz） | 92ms |
+
+既定プリセット `general-female` はピッチ +11 / グレインF +5、トーン・コンプ OFF、
+出力 +1.0dB、HPF 20Hz。既存ボイチェンとの比較（48kHz）:
+
+| 指標 | wet | PSOLA 統合 |
+|---|---|---|
+| F0 | 216Hz | 212Hz |
+| スペクトル重心 | 636Hz | 604Hz |
+| 0–500Hz | 42.4% | 42.0% |
+| 500–1500Hz | 56.2% | 56.2% |
+| 二重声指標 | 35.5% | 24.2% |
+| HNR | 0.814 | 0.822 |
+
+既知の制限: グレインのフォルマントリサンプルによる僅かなガラつき、無声区間も
+ピッチシフトする、パラメータ変更は即時反映（平滑化なし）。
+
+従来の WSOLA（時間伸縮＋リサンプル、正規化相関、Catmull-Rom 補間）と、
+位相ロック付きフェーズボコーダ（FFT 2048 点 / hop 512 / トランジェントで位相リセット）
+もフォールバックとして残す。下表は WSOLA の値。
 
 | 項目 | 値 |
 |---|---|
@@ -210,6 +240,7 @@ in ─► InputGain ─► HPF ─► Gate(既定 OFF) ─► Pitch(WSOLA 既定
 
 フォルマントは既定でピッチに連動する。
 「独立制御」が ON のときのみ、ピッチとは別のシフト量を適用する。
+PSOLA モードではこの STFT 段を使わず、グレイン内でフォルマントを動かす。
 
 ### 4.5 浮動小数の扱い
 
@@ -223,13 +254,16 @@ in ─► InputGain ─► HPF ─► Gate(既定 OFF) ─► Pitch(WSOLA 既定
 
 | 構成 | 内部遅延 |
 |---|---|
+| **PSOLA（既定 `general-female`）** | **92ms** |
 | 高品質モード（PV、フォルマント OFF） | 43ms |
 | WSOLA（フォルマント OFF） | 40ms |
 | ＋フォルマント ON | +21ms |
 | ＋OBS の音声ブロック | 約 21ms |
-| **合計の目安（フォルマント込み）** | **約 82〜85ms** |
+| **合計の目安（PSOLA）** | **約 113ms** |
+| **合計の目安（WSOLA/PV＋フォルマント）** | **約 82〜85ms** |
 
-品質優先の既定値。低遅延が必要な場合はフォルマントを OFF にする（約 40〜43ms）。
+PSOLA は既存ボイチェンの単一音声感を優先したため遅延が大きい。低遅延が必要な場合は
+WSOLA / PV を使い、フォルマントを OFF にする（約 40〜43ms）。
 
 - OBS の「音声同期オフセット」で補正する前提とし、**推奨値をプロパティに表示**する。
 - フィルタの有効/無効で遅延が変わるため、**遅延維持バイパス**を用意する。
@@ -242,20 +276,20 @@ in ─► InputGain ─► HPF ─► Gate(既定 OFF) ─► Pitch(WSOLA 既定
 
 ```
 ┌ ボイスチェンジャー ──────────────────────────┐
-│ プリセット      [ standard-female     ▼ ]     │
+│ プリセット      [ 一般女性 ▼ ]                │
 │                          [プリセットを適用]   │
 │ ─────────────────────────────────────────── │
 │ ☑ フォルマント独立制御                        │
-│    ピッチ      [────────●] +12.0 半音         │
-│    フォルマント [──●─────] +4.4 半音          │
+│    ピッチ      [────────●] +11.0 半音         │
+│    フォルマント [──●─────] +5.0 半音          │
 │ ─────────────────────────────────────────── │
-│ 入力ゲイン [──●──] 0.0 dB   HPF [──●──] 100 Hz│
+│ 入力ゲイン [──●──] 0.0 dB   HPF [──●──] 20 Hz │
 │ ☐ ゲート  Threshold [-45.0] dB                │
-│ 出力ゲイン [──●──] +2.0 dB                    │
+│ 出力ゲイン [──●──] +1.0 dB                    │
 │ ─────────────────────────────────────────── │
-│ ☐ 高品質モード（フェーズボコーダ）            │
+│ ☑ 自然な声（PSOLA）                           │
 │ ☐ 遅延維持バイパス                            │
-│ 概算遅延 約 61ms      v0.1.0                  │
+│ 概算遅延 約 92ms      v0.1.0                  │
 └──────────────────────────────────────────────┘
 ```
 
@@ -267,8 +301,8 @@ in ─► InputGain ─► HPF ─► Gate(既定 OFF) ─► Pitch(WSOLA 既定
 | 概算遅延 | ラベル | フォルマント ON/OFF で変わる |
 | バージョン | ラベル | 不具合報告用 |
 
-図は推奨プリセット `standard-female` 適用時の例。フォルマント処理の有効/無効は既定 ON、
-独立制御は既定 OFF、高品質モード（PV）は既定 OFF（WSOLA）。
+図は既定プリセット `一般女性` 適用時の例。PSOLA とフォルマント独立制御は ON、
+「自然な声（PSOLA）」を OFF にすると WSOLA / PV を手動選択できる。
 
 - 数値は必ず単位付き。
 - 変更は即時反映（`update`）。
@@ -281,7 +315,7 @@ in ─► InputGain ─► HPF ─► Gate(既定 OFF) ─► Pitch(WSOLA 既定
 | 項目 | 仕様 |
 |---|---|
 | 形式 | TOML |
-| 同梱 | `standard-female.toml`（推奨）ほか |
+| 同梱 | `general-female.toml`（一般女性・既定）、`general-male.toml`（一般男性） |
 | 配置 | `data/obs-plugins/<module>/presets/*.toml`（`obs_module_file` で解決） |
 | 読込 | プラグイン読込時と `update` 時（メインスレッド） |
 | 未知フィールド | 無視（前方互換） |
@@ -292,13 +326,13 @@ in ─► InputGain ─► HPF ─► Gate(既定 OFF) ─► Pitch(WSOLA 既定
 
 ```toml
 schema_version = 1
-name = "standard-female"
-description = "検証済みの標準女性声（ピッチ +12 / フォルマント +4.4 / トーン EQ / コンプ）"
-created = "2026-11-21"
+name = "一般女性"
+description = "自然な女性声。PSOLA +11 / グレインF +5"
+created = "2026-11-22"
 
 [input]
 gain_db = 0.0
-hpf_hz = 100.0
+hpf_hz = 20.0
 
 [gate]
 enabled = false
@@ -309,21 +343,22 @@ release_ms = 120.0
 hold_ms = 40.0
 
 [pitch]
-semitones = 12.0
+semitones = 11.0
 phase_vocoder = false
+psola = true
 
 [formant]
 enabled = true
 independent = true
-semitones = 4.4
+semitones = 5.0
 
 [tone]
-low_db = -3.0
-mid_db = 2.0
-high_db = 6.0
+low_db = 0.0
+mid_db = 0.0
+high_db = 0.0
 
 [compressor]
-enabled = true
+enabled = false
 threshold_db = -18.0
 ratio = 3.0
 attack_ms = 8.0
@@ -331,7 +366,7 @@ release_ms = 150.0
 makeup_db = 2.0
 
 [output]
-gain_db = 2.0
+gain_db = 1.0
 
 # 本プラグインでは適用しない（OBS 標準フィルタ用の参考値）
 [reference]
@@ -367,7 +402,7 @@ comp = { threshold_db = -18.0, ratio = 3.0, attack_ms = 8.0, release_ms = 150.0,
 Windows:
   obs-plugins/64bit/obs-plugin_voice-changer.dll
   data/obs-plugins/obs-plugin_voice-changer/
-    presets/standard-female.toml
+    presets/general-female.toml
     locale/en-US.ini
     locale/ja-JP.ini
 
@@ -376,7 +411,7 @@ macOS:
     Contents/MacOS/obs-plugin_voice-changer
     Contents/Info.plist
   data/obs-plugins/obs-plugin_voice-changer/
-    presets/standard-female.toml
+    presets/general-female.toml
     locale/en-US.ini
     locale/ja-JP.ini
 ```
@@ -392,9 +427,10 @@ macOS:
 
 | 項目 | 内容 |
 |---|---|
-| Windows | GitHub Actions `windows-latest` |
-| macOS | GitHub Actions `macos-latest` |
-| 実行タイミング | **手動（`workflow_dispatch`）のみ** |
+| Windows | GitHub Actions `windows-2022` |
+| macOS | GitHub Actions `macos-15` |
+| 実行タイミング | 手動（`workflow_dispatch`）＋ `v*` タグ push |
+| Release | `v*` タグ push で macOS / Windows の両ビルド成功時に自動作成。zip と `SHA256SUMS.txt` を添付 |
 | 対象 OBS | 32.2.1 以上 |
 
 ### 8.5 署名

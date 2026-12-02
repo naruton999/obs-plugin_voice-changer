@@ -3,6 +3,7 @@ use std::f64::consts::TAU;
 
 use crate::smooth::LinearSmoother;
 use crate::stages::DspStage;
+use crate::stages::lowpass::Lowpass;
 
 /// Window length as a fraction of the sample rate (40 ms).
 const WINDOW_SECONDS: f64 = 0.040;
@@ -26,6 +27,7 @@ const FINE_RADIUS: i32 = 3;
 /// inside each grain while advancing the grain start by one hop made the
 /// overlap-add combine different input times (heard as two or three voices).
 pub(crate) struct PitchStage {
+    sample_rate: f32,
     window: usize,
     hop: usize,
     search: i32,
@@ -33,6 +35,10 @@ pub(crate) struct PitchStage {
     window_fn: Vec<f32>,
     hop_buf: Vec<f32>,
     corr_buf: Vec<f32>,
+
+    /// Anti-alias lowpass applied to the stretched signal before resampling.
+    lowpass: Lowpass,
+    lowpass_cutoff: f32,
 
     semitones: LinearSmoother,
 
@@ -82,6 +88,7 @@ impl PitchStage {
         let fifo_cap = max_block_size + window + 2 * hop;
 
         let mut stage = Self {
+            sample_rate,
             window,
             hop,
             search,
@@ -89,6 +96,8 @@ impl PitchStage {
             window_fn,
             hop_buf: vec![0.0; hop],
             corr_buf: vec![0.0; corr_len],
+            lowpass: Lowpass::default(),
+            lowpass_cutoff: 0.0,
             semitones: LinearSmoother::new(0.0, ramp),
             history: Vec::with_capacity(history_cap),
             history_base: 0,
@@ -135,6 +144,8 @@ impl PitchStage {
         self.stretched_base = 0;
         self.resample_pos = 0.0;
         self.out_fifo.clear();
+        self.lowpass.bypass();
+        self.lowpass_cutoff = 0.0;
         self.semitones.snap(self.semitones.target());
         self.delay_remaining = self.latency_samples();
     }
@@ -169,6 +180,9 @@ impl PitchStage {
             reference_energy += value * value;
         }
 
+        // Search the whole ±10 ms range. Restricting this to ±5 ms around the
+        // expected continuation was measured to increase the amplitude
+        // modulation of the WSOLA output on real speech.
         let mut best_offset = 0i32;
         let mut best = f32::NEG_INFINITY;
 
@@ -251,11 +265,18 @@ impl PitchStage {
             }
         }
 
-        // Four Hann windows at 75% overlap sum to 2.0.
-        for value in self.hop_buf.iter_mut() {
-            self.stretched.push(*value * 0.5);
-            *value = 0.0;
+        // Four Hann windows at 75% overlap sum to 2.0. The lowpass removes
+        // the content that would alias when the stretched signal is resampled
+        // upward by `alpha`.
+        let (hop_buf, lowpass, stretched) =
+            (&mut self.hop_buf, &mut self.lowpass, &mut self.stretched);
+        for value in hop_buf.iter_mut() {
+            *value *= 0.5;
         }
+        for value in hop_buf.iter() {
+            stretched.push(lowpass.process(*value));
+        }
+        hop_buf.fill(0.0);
 
         self.emit_hop += 1;
         self.analysis_pos += self.hop as f64 / ratio;
@@ -379,6 +400,21 @@ impl DspStage for PitchStage {
             if drop > 0 {
                 self.history.drain(..drop);
                 self.history_base += drop as u64;
+            }
+        }
+
+        let ratio = self.current_ratio();
+        let cutoff = if ratio > 1.05 {
+            (0.48 * self.sample_rate as f64 / ratio) as f32
+        } else {
+            0.0
+        };
+        if (cutoff - self.lowpass_cutoff).abs() > 50.0 {
+            self.lowpass_cutoff = cutoff;
+            if cutoff > 0.0 {
+                self.lowpass.set_lowpass(self.sample_rate, cutoff);
+            } else {
+                self.lowpass.bypass();
             }
         }
 
@@ -539,6 +575,22 @@ mod tests {
             let expected = stage.history[i];
             assert!((stage.read_abs(i as f64) - expected).abs() < 1e-6);
         }
+    }
+
+    #[test]
+    fn anti_alias_lowpass_suppresses_out_of_band_alias() {
+        let sample_rate = 48_000.0;
+        // 15 kHz shifted up by 12 semitones would land at 30 kHz and alias to
+        // 18 kHz. The low-pass before resampling must keep that alias low.
+        let input = sine(15_000.0, sample_rate, sample_rate as usize);
+        let mut stage = PitchStage::new(sample_rate, 4096);
+        stage.set_semitones(12.0);
+        let out = process_blocks(&mut stage, &input, 480);
+
+        let start = (0.30 * sample_rate) as usize;
+        let end = (0.90 * sample_rate) as usize;
+        let alias = goertzel(&out[start..end], 18_000.0, sample_rate);
+        assert!(alias < 0.1, "alias = {alias}");
     }
 
     #[test]

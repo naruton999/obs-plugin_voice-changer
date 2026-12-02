@@ -16,6 +16,7 @@ pub(crate) struct Preset {
 
     pub pitch_semitones: f32,
     pub phase_vocoder: bool,
+    pub psola: bool,
 
     pub formant_enabled: bool,
     /// When false, formants follow the pitch shift instead of using
@@ -50,6 +51,7 @@ impl Default for Preset {
             gate_hold_ms: 40.0,
             pitch_semitones: 0.0,
             phase_vocoder: false,
+            psola: false,
             formant_enabled: true,
             formant_independent: true,
             formant_semitones: 0.0,
@@ -70,7 +72,28 @@ impl Default for Preset {
 #[cfg(not(test))]
 pub(crate) struct PresetEntry {
     pub file: String,
+    pub display: String,
     pub preset: Preset,
+}
+
+/// Reads the top-level `name` field used as the UI label.
+pub(crate) fn parse_name(text: &str) -> Option<String> {
+    for raw in text.lines() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if line.starts_with('[') {
+            break;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if key.trim() == "name" {
+            let value = value.trim().trim_matches('"');
+            if !value.is_empty() {
+                return Some(value.to_string());
+            }
+        }
+    }
+    None
 }
 
 pub(crate) fn parse(text: &str) -> Result<Preset, String> {
@@ -123,6 +146,9 @@ pub(crate) fn parse(text: &str) -> Result<Preset, String> {
             "pitch" if key == "phase_vocoder" => {
                 preset.phase_vocoder = value == "true";
             }
+            "pitch" if key == "psola" => {
+                preset.psola = value == "true";
+            }
             "formant" => match key {
                 "enabled" => preset.formant_enabled = value == "true",
                 "independent" => preset.formant_independent = value == "true",
@@ -169,70 +195,43 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_the_bundled_preset() {
-        let preset = parse(include_str!("../../../presets/sharp-female.toml")).unwrap();
-        assert_eq!(preset.input_gain_db, 0.0);
-        assert_eq!(preset.hpf_hz, 80.0);
-        assert!(!preset.gate_enabled);
-        assert_eq!(preset.pitch_semitones, 3.5);
+    fn parses_general_female() {
+        let text = include_str!("../../../presets/general-female.toml");
+        let preset = parse(text).unwrap();
+        assert_eq!(parse_name(text).as_deref(), Some("一般女性"));
+        assert_eq!(preset.pitch_semitones, 11.0);
         assert!(!preset.phase_vocoder);
+        assert!(preset.psola);
         assert!(preset.formant_enabled);
         assert!(preset.formant_independent);
-        assert_eq!(preset.formant_semitones, 2.5);
-        assert_eq!(preset.tone_low_db, -1.0);
-        assert_eq!(preset.tone_mid_db, 2.5);
-        assert_eq!(preset.tone_high_db, 4.0);
+        assert_eq!(preset.formant_semitones, 5.0);
         assert!(!preset.compressor_enabled);
+        assert_eq!(preset.output_gain_db, 1.0);
     }
 
     #[test]
-    fn parses_the_migrated_preset() {
-        let preset = parse(include_str!("../../../presets/migrated-female.toml")).unwrap();
-        assert_eq!(preset.input_gain_db, 0.0);
-        assert_eq!(preset.hpf_hz, 100.0);
-        assert_eq!(preset.pitch_semitones, 12.0);
+    fn parses_general_male() {
+        let text = include_str!("../../../presets/general-male.toml");
+        let preset = parse(text).unwrap();
+        assert_eq!(parse_name(text).as_deref(), Some("一般男性"));
+        assert_eq!(preset.pitch_semitones, 0.0);
         assert!(!preset.phase_vocoder);
-        assert!(preset.formant_enabled);
+        assert!(!preset.psola);
+        assert!(!preset.formant_enabled);
         assert!(preset.formant_independent);
-        assert_eq!(preset.formant_semitones, 4.4);
-        assert_eq!(preset.tone_low_db, -3.0);
-        assert_eq!(preset.tone_mid_db, 2.0);
-        assert_eq!(preset.tone_high_db, 6.0);
+        assert_eq!(preset.formant_semitones, 0.0);
         assert!(preset.compressor_enabled);
-        assert_eq!(preset.compressor_threshold_db, -18.0);
-        assert_eq!(preset.compressor_ratio, 3.0);
-        assert_eq!(preset.compressor_attack_ms, 8.0);
-        assert_eq!(preset.compressor_release_ms, 150.0);
-        assert_eq!(preset.compressor_makeup_db, 2.0);
         assert_eq!(preset.output_gain_db, 2.0);
     }
 
     #[test]
     fn parses_all_bundled_presets() {
         for text in [
-            include_str!("../../../presets/sharp-female.toml"),
-            include_str!("../../../presets/migrated-female.toml"),
-            include_str!("../../../presets/standard-female.toml"),
-            include_str!("../../../presets/natural-female.toml"),
-            include_str!("../../../presets/bright-female.toml"),
-            include_str!("../../../presets/max-female.toml"),
+            include_str!("../../../presets/general-female.toml"),
+            include_str!("../../../presets/general-male.toml"),
         ] {
             parse(text).unwrap();
         }
-    }
-
-    #[test]
-    fn parses_the_standard_preset() {
-        let preset = parse(include_str!("../../../presets/standard-female.toml")).unwrap();
-        assert_eq!(preset.pitch_semitones, 12.0);
-        assert!(!preset.phase_vocoder);
-        assert!(preset.formant_independent);
-        assert_eq!(preset.formant_semitones, 4.4);
-        assert_eq!(preset.tone_low_db, -3.0);
-        assert_eq!(preset.tone_mid_db, 2.0);
-        assert_eq!(preset.tone_high_db, 6.0);
-        assert!(preset.compressor_enabled);
-        assert_eq!(preset.output_gain_db, 2.0);
     }
 
     #[test]
