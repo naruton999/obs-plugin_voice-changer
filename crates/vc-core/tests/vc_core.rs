@@ -240,3 +240,72 @@ fn chain_pitch_shifts_sine_up() {
         "expected = {expected_energy}, original = {original_energy}"
     );
 }
+
+fn female_psola() -> Params {
+    Params {
+        pitch_semitones: 11.0,
+        psola: true,
+        formant_enabled: true,
+        formant_independent: true,
+        formant_semitones: 5.0,
+        hpf_hz: 20.0,
+        output_gain_db: 1.0,
+        ..Params::default()
+    }
+}
+
+#[test]
+fn psola_tracks_high_notes() {
+    // 600 Hz is above the old 400 Hz tracker limit. It must still be shifted
+    // by +11 semitones rather than falling back to the fixed grain spacing.
+    let input = sine(600.0, 0.2, 96_000, SR);
+    let mut chain = VoiceChanger::new(SR, 4096);
+    chain.set_params(female_psola());
+    let out = process_blocks(&mut chain, &input, 480);
+    let segment = &out[48_000..90_000];
+    let expected = 600.0 * 2f32.powf(11.0 / 12.0);
+    let shifted = goertzel(segment, expected, SR);
+    let original = goertzel(segment, 600.0, SR);
+    let fixed_unvoiced = goertzel(segment, 189.0, SR);
+    assert!(
+        shifted > original * 20.0 && shifted > fixed_unvoiced * 20.0,
+        "shifted = {shifted}, original = {original}, fixed = {fixed_unvoiced}"
+    );
+}
+
+#[test]
+fn psola_tracks_low_voice() {
+    let input = sine(60.0, 0.2, 96_000, SR);
+    let mut chain = VoiceChanger::new(SR, 4096);
+    chain.set_params(female_psola());
+    let out = process_blocks(&mut chain, &input, 480);
+    let segment = &out[48_000..90_000];
+    let expected = 60.0 * 2f32.powf(11.0 / 12.0);
+    let shifted = goertzel(segment, expected, SR);
+    let original = goertzel(segment, 60.0, SR);
+    assert!(
+        shifted > original * 20.0,
+        "shifted = {shifted}, original = {original}"
+    );
+}
+
+#[test]
+fn psola_loud_burst_does_not_insert_silence() {
+    let mut input = sine(180.0, 0.2, 48_000, SR);
+    for sample in &mut input[12_000..12_100] {
+        *sample = 1.2;
+    }
+    let mut chain = VoiceChanger::new(SR, 2048);
+    chain.set_params(female_psola());
+    let out = process_blocks(&mut chain, &input, 480);
+    let min_rms = out
+        .chunks(480)
+        .skip(20)
+        .take(70)
+        .map(rms)
+        .fold(f32::INFINITY, f32::min);
+    assert!(
+        min_rms > 0.03,
+        "dropout detected: min window RMS = {min_rms}"
+    );
+}
