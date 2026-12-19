@@ -15,40 +15,45 @@ concurrency:
 
 jobs:
   verify:
-    name: Verify tag version
+    name: Resolve version
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Check tag matches Cargo.toml
-        if: startsWith(github.ref, 'refs/tags/')
+      - name: Resolve plugin version
+        id: resolve
         run: |
           set -euo pipefail
-          tag="${GITHUB_REF_NAME}"
-          case "$tag" in
-            v[0-9]*) ;;
-            *)
-              echo "::error::Tag must look like vMAJOR.MINOR.PATCH (got '$tag')"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            tag="${GITHUB_REF_NAME}"
+            case "$tag" in
+              v[0-9]*) ;;
+              *)
+                echo "::error::Tag must look like vMAJOR.MINOR.PATCH (got '$tag')"
+                exit 1
+                ;;
+            esac
+            version="${tag#v}"
+            echo "Using tag version $version"
+          else
+            version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+            if [ -z "$version" ]; then
+              echo "::error::Could not read workspace version from Cargo.toml"
               exit 1
-              ;;
-          esac
-          version="${tag#v}"
-          cargo_version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
-          if [ -z "$cargo_version" ]; then
-            echo "::error::Could not read workspace version from Cargo.toml"
-            exit 1
+            fi
+            echo "Using Cargo.toml version $version"
           fi
-          if [ "$version" != "$cargo_version" ]; then
-            echo "::error::Tag '$tag' does not match Cargo.toml version '$cargo_version'"
-            exit 1
-          fi
-          echo "Version $version matches $tag"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
   macos:
     name: Build for macOS arm64
     needs: verify
     runs-on: macos-15
+    env:
+      PLUGIN_VERSION: ${{ needs.verify.outputs.version }}
     defaults:
       run:
         shell: bash
@@ -94,6 +99,8 @@ jobs:
     name: Build for Windows x64
     needs: verify
     runs-on: windows-2022
+    env:
+      PLUGIN_VERSION: ${{ needs.verify.outputs.version }}
     defaults:
       run:
         shell: pwsh

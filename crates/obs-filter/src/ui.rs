@@ -484,12 +484,14 @@ pub(crate) unsafe extern "C" fn get_properties(data: *mut c_void) -> *mut ObsPro
                     ffi::OBS_TEXT_INFO,
                 );
             }
-            ffi::obs_properties_add_text(
-                props,
-                c"version".as_ptr(),
-                c"v0.1.0".as_ptr(),
-                ffi::OBS_TEXT_INFO,
-            );
+            if let Ok(text) = CString::new(format!("v{}", env!("PLUGIN_VERSION"))) {
+                ffi::obs_properties_add_text(
+                    props,
+                    c"version".as_ptr(),
+                    text.as_ptr(),
+                    ffi::OBS_TEXT_INFO,
+                );
+            }
         }
 
         props
