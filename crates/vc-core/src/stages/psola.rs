@@ -282,6 +282,29 @@ impl PsolaPitch {
             }
         }
         if best_corr > VOICING_THRESHOLD as f64 && best_lag > 0 {
+            // Autocorrelation has near-equal peaks at multiples of the true
+            // period. Prefer the shortest strong local peak so high notes do
+            // not lock onto 2T/3T/4T and wobble between octaves/subharmonics.
+            let threshold = (best_corr - 0.005).max(VOICING_THRESHOLD as f64);
+            for lag in primary_min..=primary_max {
+                let current = self.corr[lag] as f64;
+                let left = if lag > primary_min {
+                    self.corr[lag - 1] as f64
+                } else {
+                    f64::NEG_INFINITY
+                };
+                let right = if lag < primary_max {
+                    self.corr[lag + 1] as f64
+                } else {
+                    f64::NEG_INFINITY
+                };
+                if current >= threshold && current > left && current >= right {
+                    best_lag = lag;
+                    break;
+                }
+            }
+        }
+        if best_corr > VOICING_THRESHOLD as f64 && best_lag > 0 {
             let half = best_lag / 2;
             if half >= primary_min && normalized_corr(frame, half, mean) > best_corr + 1e-3 {
                 best_lag = half;
@@ -685,6 +708,49 @@ mod tests {
                 value * 0.08
             })
             .collect()
+    }
+
+    #[test]
+    fn prefers_fundamental_over_longer_period_multiples() {
+        let sample_rate = 48_000.0;
+        for f0 in [210.0f32, 250.0, 290.0, 330.0] {
+            let signal: Vec<f32> = (0..8_192)
+                .map(|i| 0.1 * (2.0 * PI * f0 * i as f32 / sample_rate).sin())
+                .collect();
+            let mut stage = PsolaPitch::new(sample_rate, 2048);
+            stage.history = signal.clone();
+            stage.low_history = signal;
+            stage.input_len = stage.history.len() as u64;
+            let estimated = stage.estimate_f0(0);
+            assert!(
+                (estimated - f0).abs() / f0 < 0.03,
+                "f0 = {f0}, estimated = {estimated}"
+            );
+        }
+    }
+
+    #[test]
+    fn steady_high_tone_has_stable_level() {
+        let sample_rate = 48_000.0;
+        let mut stage = PsolaPitch::new(sample_rate, 2048);
+        stage.set_params(11.0, 5.0);
+        let input: Vec<f32> = (0..48_000)
+            .map(|i| 0.1 * (2.0 * PI * 290.0 * i as f32 / sample_rate).sin())
+            .collect();
+        let output = process_blocks(&mut stage, &input, 480);
+        let skip = stage.latency_samples() + 4_800;
+        let windows: Vec<f32> = output[skip..]
+            .chunks(480)
+            .map(|window| (window.iter().map(|x| x * x).sum::<f32>() / window.len() as f32).sqrt())
+            .collect();
+        let mean = windows.iter().sum::<f32>() / windows.len() as f32;
+        let min = windows.iter().copied().fold(f32::INFINITY, f32::min);
+        let max = windows.iter().copied().fold(0.0f32, f32::max);
+        assert!(mean > 0.01, "mean RMS = {mean}");
+        assert!(
+            max / min < 1.35,
+            "unstable high tone level: min = {min}, max = {max}, mean = {mean}"
+        );
     }
 
     #[test]
