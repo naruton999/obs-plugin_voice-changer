@@ -62,30 +62,6 @@ fn bypass_outputs_delayed_input_after_crossfade() {
 }
 
 #[test]
-fn gain_change_is_smoothed() {
-    let settle = 24_012; // 500.25 cycles at 1 kHz: starts the change at a peak
-    let tail = 4_800;
-    let mut signal = sine(1_000.0, 0.25, settle + tail, SR);
-    let mut chain = VoiceChanger::new(SR, 2048);
-
-    chain.process(&mut signal[..settle]);
-
-    let params = Params {
-        input_gain_db: 6.0,
-        ..Params::default()
-    };
-    chain.set_params(params);
-
-    chain.process(&mut signal[settle..]);
-
-    let max_delta = signal[settle..]
-        .windows(2)
-        .map(|w| (w[1] - w[0]).abs())
-        .fold(0.0, f32::max);
-    assert!(max_delta < 0.08, "max_delta = {max_delta}");
-}
-
-#[test]
 fn works_at_44k1_and_48k() {
     for sample_rate in [44_100.0_f32, 48_000.0] {
         let len = (sample_rate * 0.5) as usize;
@@ -249,7 +225,6 @@ fn female_psola() -> Params {
         formant_independent: true,
         formant_semitones: 5.0,
         hpf_hz: 20.0,
-        output_gain_db: 1.0,
         ..Params::default()
     }
 }

@@ -80,16 +80,6 @@ fn params_from_args(args: &[String]) -> Params {
         formant_independent,
         formant_semitones: value(args, "--formant", 0.0),
         hpf_hz: value(args, "--hpf", 80.0),
-        tone_low_db: value(args, "--tone-low", 0.0),
-        tone_mid_db: value(args, "--tone-mid", 0.0),
-        tone_high_db: value(args, "--tone-high", 0.0),
-        compressor_enabled: args.iter().any(|arg| arg == "--comp"),
-        compressor_threshold_db: value(args, "--threshold", -20.0),
-        compressor_ratio: value(args, "--ratio", 2.5),
-        compressor_attack_ms: value(args, "--attack", 10.0),
-        compressor_release_ms: value(args, "--release", 180.0),
-        compressor_makeup_db: value(args, "--makeup", 1.0),
-        output_gain_db: value(args, "--out-gain", 0.0),
         ..Params::default()
     }
 }

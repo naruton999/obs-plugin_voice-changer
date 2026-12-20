@@ -60,9 +60,8 @@ OBS 音声スレッド
         │  planar f32 / 可変フレーム数
         ▼
   ┌──────────────── vc-core ────────────────┐
-  │ InputGain → HPF → Gate → Pitch(PV/WSOLA)│
-  │           → Formant(任意) → OutGain     │
-  │           → SoftClip                    │
+  │ HPF → Pitch(PSOLA/PV/WSOLA)             │
+  │     → Formant(任意) → SoftClip          │
   └─────────────────────────────────────────┘
         │
         ▼
@@ -152,8 +151,8 @@ Cargo の cdylib 出力名はアンダースコア区切りになるため、パ
 ### 4.1 処理チェーン
 
 ```
-in ─► InputGain ─► HPF ─► Gate(既定 OFF) ─► Pitch(WSOLA 既定 / PV 任意)
-   ─► Formant(任意) ─► OutGain ─► SoftClip ─► out
+in ─► HPF ─► Pitch(PSOLA 既定 / WSOLA / PV 任意)
+   ─► Formant(任意) ─► SoftClip ─► out
 ```
 
 - 順序は固定。
@@ -165,25 +164,19 @@ in ─► InputGain ─► HPF ─► Gate(既定 OFF) ─► Pitch(WSOLA 既定
 
 | 段 | パラメータ | 範囲 | 既定 |
 |---|---|---|---|
-| InputGain | 入力ゲイン | -24〜+24 dB | 0 dB |
 | HPF | カットオフ | 20〜200 Hz（2 次 Butterworth） | 80 Hz |
-| Gate | 有効/無効 | on/off | OFF |
-| | Threshold | -60〜-20 dBFS | -45 dBFS |
-| | Ratio | 2〜20 | 4 |
-| | Attack | 1〜20 ms | 5 ms |
-| | Release | 50〜500 ms | 120 ms |
-| | Hold | 0〜200 ms | 40 ms |
 | Pitch | シフト量 | -12〜+12 半音（0.1 刻み） | 0 半音 |
-| | 方式 | WSOLA / 位相ロック PV | WSOLA |
+| | 方式 | PSOLA / WSOLA / 位相ロック PV | WSOLA |
 | Formant | 有効/無効 | on/off | ON |
 | | 独立制御 | on/off | OFF（ピッチに連動） |
 | | シフト量 | -12〜+12 半音（0.1 刻み） | ピッチと同じ |
-| OutGain | 出力ゲイン | -24〜+24 dB | 0 dB |
 | SoftClip | 閾値 | -1 dBFS 固定（ルックアヘッドなし） | 固定 |
+
+音量調整・EQ・コンプレッサー・ゲートはプラグインに含めない（OBS 標準フィルタを使用）。
 
 ### 4.3 Pitch（PSOLA / 位相ロック付きフェーズボコーダ / WSOLA）
 
-既定は PSOLA（`general-female`）。F0 追跡、小数精度のピッチマーク、
+既定は PSOLA（`general-female`）。F0 追跡、固定ピッチマーク、
 2 周期グレインの重畳でピッチを変え、グレインのリサンプルでフォルマントを独立に動かす。
 独立 STFT フォルマント段を使わないため、二重声感が出にくい。
 
@@ -199,8 +192,7 @@ in ─► InputGain ─► HPF ─► Gate(既定 OFF) ─► Pitch(WSOLA 既定
 | 安全性 | 入力ピークで自動リセットしない（音量変動による音切れを防止） |
 | 遅延（48kHz） | 92ms |
 
-既定プリセット `general-female` はピッチ +11 / グレインF +5、トーン・コンプ OFF、
-出力 +1.0dB、HPF 20Hz。既存ボイチェンとの比較（48kHz）:
+既定プリセット `general-female` はピッチ +11 / グレインF +5、HPF 20Hz。既存ボイチェンとの比較（48kHz）:
 
 | 指標 | wet | PSOLA 統合 |
 |---|---|---|
@@ -285,9 +277,7 @@ WSOLA / PV を使い、フォルマントを OFF にする（約 40〜43ms）。
 │    ピッチ      [────────●] +11.0 半音         │
 │    フォルマント [──●─────] +5.0 半音          │
 │ ─────────────────────────────────────────── │
-│ 入力ゲイン [──●──] 0.0 dB   HPF [──●──] 20 Hz │
-│ ☐ ゲート  Threshold [-45.0] dB                │
-│ 出力ゲイン [──●──] +1.0 dB                    │
+│ HPF [──●──] 20 Hz                             │
 │ ─────────────────────────────────────────── │
 │ ☑ 自然な声（PSOLA）                           │
 │ ☐ 遅延維持バイパス                            │
@@ -299,7 +289,7 @@ WSOLA / PV を使い、フォルマントを OFF にする（約 40〜43ms）。
 |---|---|---|
 | プリセット | ドロップダウン＋適用ボタン | 選択しただけでは適用しない |
 | ピッチ / フォルマント | スライダー＋数値入力 | 半音。0.1 刻み |
-| ゲート | チェック＋数値 | 既定 OFF |
+| HPF | スライダー＋数値 | 20〜200 Hz |
 | 概算遅延 | ラベル | フォルマント ON/OFF で変わる |
 | バージョン | ラベル | 不具合報告用 |
 
@@ -333,16 +323,7 @@ description = "自然な女性声。PSOLA +11 / グレインF +5"
 created = "2026-11-22"
 
 [input]
-gain_db = 0.0
 hpf_hz = 20.0
-
-[gate]
-enabled = false
-threshold_db = -45.0
-ratio = 4.0
-attack_ms = 5.0
-release_ms = 120.0
-hold_ms = 40.0
 
 [pitch]
 semitones = 11.0
@@ -353,22 +334,6 @@ psola = true
 enabled = true
 independent = true
 semitones = 5.0
-
-[tone]
-low_db = 0.0
-mid_db = 0.0
-high_db = 0.0
-
-[compressor]
-enabled = false
-threshold_db = -18.0
-ratio = 3.0
-attack_ms = 8.0
-release_ms = 150.0
-makeup_db = 2.0
-
-[output]
-gain_db = 1.0
 
 # 本プラグインでは適用しない（OBS 標準フィルタ用の参考値）
 [reference]
@@ -457,7 +422,7 @@ macOS:
 
 | 段 | 目安 |
 |---|---|
-| Gate / HPF / SoftClip | 合計 0.5% 未満 |
+| HPF / SoftClip | 合計 0.5% 未満 |
 | WSOLA pitch | 1.5% |
 | Formant STFT（ON 時） | 2.0% |
 | コピー・その他 | 0.3% |
