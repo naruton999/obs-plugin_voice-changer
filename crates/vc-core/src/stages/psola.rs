@@ -305,6 +305,50 @@ impl PsolaPitch {
             }
         }
         if best_corr > VOICING_THRESHOLD as f64 && best_lag > 0 {
+            // A small subharmonic (half-frequency/period-doubling) component
+            // can make the 2T peak slightly stronger than T. Walk the selected
+            // lag down by integer factors when the shorter peak is still a
+            // strong local maximum, so the fundamental period wins without
+            // letting arbitrary short-lag peaks hijack the estimate.
+            let mut changed = true;
+            while changed {
+                changed = false;
+                for factor in 2..=4usize {
+                    if best_lag < factor * primary_min {
+                        continue;
+                    }
+                    let target = best_lag / factor;
+                    let lo = target.saturating_sub(2).max(primary_min);
+                    let hi = (target + 2).min(primary_max);
+                    let mut candidate = 0usize;
+                    let mut candidate_corr = 0.0f64;
+                    for lag in lo..=hi {
+                        let current = self.corr[lag] as f64;
+                        let left = if lag > primary_min {
+                            self.corr[lag - 1] as f64
+                        } else {
+                            f64::NEG_INFINITY
+                        };
+                        let right = if lag < primary_max {
+                            self.corr[lag + 1] as f64
+                        } else {
+                            f64::NEG_INFINITY
+                        };
+                        if current > left && current >= right && current > candidate_corr {
+                            candidate = lag;
+                            candidate_corr = current;
+                        }
+                    }
+                    if candidate > 0 && candidate_corr >= best_corr * 0.93 {
+                        best_lag = candidate;
+                        best_corr = candidate_corr;
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if best_corr > VOICING_THRESHOLD as f64 && best_lag > 0 {
             let half = best_lag / 2;
             if half >= primary_min && normalized_corr(frame, half, mean) > best_corr + 1e-3 {
                 best_lag = half;
@@ -727,6 +771,58 @@ mod tests {
                 "f0 = {f0}, estimated = {estimated}"
             );
         }
+    }
+
+    #[test]
+    fn prefers_fundamental_with_subharmonic_component() {
+        let sample_rate = 48_000.0;
+        for f0 in [148.0f32, 200.0, 290.0] {
+            let signal: Vec<f32> = (0..8_192)
+                .map(|i| {
+                    let t = i as f32 / sample_rate;
+                    let base = (2.0 * PI * f0 * t).sin()
+                        + 0.5 * (2.0 * PI * 2.0 * f0 * t + 0.7).sin()
+                        + (1.0 / 3.0) * (2.0 * PI * 3.0 * f0 * t + 1.4).sin();
+                    let subharmonic = 0.1 * (2.0 * PI * (f0 * 0.5) * t + 0.3).sin();
+                    0.06 * (base + subharmonic)
+                })
+                .collect();
+            let mut stage = PsolaPitch::new(sample_rate, 2048);
+            stage.history = signal.clone();
+            stage.low_history = signal;
+            stage.input_len = stage.history.len() as u64;
+            let estimated = stage.estimate_f0(0);
+            assert!(
+                (estimated - f0).abs() / f0 < 0.03,
+                "f0 = {f0}, estimated = {estimated}"
+            );
+        }
+    }
+
+    #[test]
+    fn weak_fundamental_with_strong_second_harmonic_keeps_fundamental() {
+        let sample_rate = 48_000.0;
+        let f0 = 148.0f32;
+        let signal: Vec<f32> = (0..8_192)
+            .map(|i| {
+                let t = i as f32 / sample_rate;
+                let mut value = 0.1 * (2.0 * PI * f0 * t).sin();
+                for harmonic in 2..=8 {
+                    value += (2.0 * PI * f0 * harmonic as f32 * t + harmonic as f32 * 0.7).sin()
+                        / harmonic as f32;
+                }
+                0.06 * value
+            })
+            .collect();
+        let mut stage = PsolaPitch::new(sample_rate, 2048);
+        stage.history = signal.clone();
+        stage.low_history = signal;
+        stage.input_len = stage.history.len() as u64;
+        let estimated = stage.estimate_f0(0);
+        assert!(
+            (estimated - f0).abs() / f0 < 0.03,
+            "f0 = {f0}, estimated = {estimated}"
+        );
     }
 
     #[test]
