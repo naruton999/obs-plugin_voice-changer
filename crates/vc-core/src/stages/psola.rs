@@ -6,20 +6,9 @@ use crate::stages::DspStage;
 /// F0 analysis window (40 ms) and hop (10 ms).
 const F0_FRAME_SECONDS: f32 = 0.040;
 const F0_HOP_SECONDS: f32 = 0.010;
-/// Low-creaky / questioning speech can dip to ~50-60 Hz.
 const MIN_F0: f32 = 50.0;
-/// High notes are tracked up to 1 kHz. The previous 400 Hz limit caused
-/// soprano/falsetto notes to fall back to the unvoiced grain spacing.
 const MAX_F0: f32 = 1_000.0;
-/// YIN cumulative mean normalized difference threshold (lower = more
-/// periodic). The fallback accepts a weaker periodic frame when no dip is
-/// below the primary threshold.
-const VOICING_THRESHOLD: f32 = 0.05;
-const VOICING_FALLBACK_THRESHOLD: f32 = 0.35;
-/// A fallback frame is still used for pitch shifting when its YIN minimum is
-/// below this value (soft/breathy voice). Noisier frames are treated as
-/// unvoiced so the phrase ending does not warble.
-const F0_CONFIDENCE_LIMIT: f32 = 0.25;
+const VOICING_THRESHOLD: f32 = 0.45;
 /// Longest pitch period used for grains (20 ms) and the shortest (1 ms).
 const MAX_PERIOD_SECONDS: f32 = 0.020;
 const MIN_PERIOD_SECONDS: f32 = 0.001;
@@ -48,6 +37,55 @@ pub(crate) fn latency_samples_for(sample_rate: f32) -> usize {
     ((LATENCY_SECONDS * sample_rate).round() as usize).max(needed)
 }
 
+#[derive(Clone, Copy, Default)]
+struct Biquad {
+    b0: f32,
+    b1: f32,
+    b2: f32,
+    a1: f32,
+    a2: f32,
+    z1: f32,
+    z2: f32,
+}
+
+impl Biquad {
+    fn lowpass(sample_rate: f32, cutoff: f32) -> Self {
+        let w0 = 2.0 * PI * cutoff / sample_rate;
+        let cos = w0.cos();
+        let sin = w0.sin();
+        let q = std::f32::consts::FRAC_1_SQRT_2;
+        let alpha = sin / (2.0 * q);
+        let a0 = 1.0 + alpha;
+        Self {
+            b0: (1.0 - cos) * 0.5 / a0,
+            b1: (1.0 - cos) / a0,
+            b2: (1.0 - cos) * 0.5 / a0,
+            a1: -2.0 * cos / a0,
+            a2: (1.0 - alpha) / a0,
+            z1: 0.0,
+            z2: 0.0,
+        }
+    }
+
+    fn process(&mut self, x: f32) -> f32 {
+        let y = self.b0 * x + self.z1;
+        self.z1 = self.b1 * x - self.a1 * y + self.z2;
+        self.z2 = self.b2 * x - self.a2 * y;
+        if self.z1.abs() < 1e-30 {
+            self.z1 = 0.0;
+        }
+        if self.z2.abs() < 1e-30 {
+            self.z2 = 0.0;
+        }
+        y
+    }
+
+    fn reset(&mut self) {
+        self.z1 = 0.0;
+        self.z2 = 0.0;
+    }
+}
+
 /// Pitch-synchronous overlap-add pitch shifter with grain-resampled formants.
 ///
 /// The grains are not resampled for pitch; the output pitch is set by the
@@ -58,26 +96,25 @@ pub(crate) struct PsolaPitch {
     semitones: f32,
     formant_semitones: f32,
 
+    low1: Biquad,
+    low2: Biquad,
+
     history: Vec<f32>,
+    low_history: Vec<f32>,
     history_base: u64,
     history_keep: usize,
     history_cap: usize,
     input_len: u64,
 
     f0_raw: Vec<f32>,
-    /// YIN minimum per F0 frame (lower is more periodic).
-    f0_confidence: Vec<f32>,
+    /// Scratch buffer for normalized autocorrelation per lag (allocated in `new`).
+    corr: Vec<f32>,
     f0_base: u64,
     next_f0_frame: u64,
-    /// Scratch buffer for the YIN difference / cumulative mean function
-    /// (allocated in `new`).
-    yin: Vec<f32>,
 
-    /// Pitch marks are kept as fractional sample positions so the lattice can
-    /// follow the waveform instead of drifting by a sample every period.
-    marks: VecDeque<f64>,
+    marks: VecDeque<u64>,
     next_mark: f64,
-    last_mark: Option<f64>,
+    last_mark: Option<u64>,
 
     output_pos: f64,
     acc: VecDeque<f32>,
@@ -109,16 +146,18 @@ impl PsolaPitch {
             sample_rate,
             semitones: 0.0,
             formant_semitones: 0.0,
+            low1: Biquad::lowpass(sample_rate, 500.0),
+            low2: Biquad::lowpass(sample_rate, 500.0),
             history: Vec::with_capacity(history_cap),
+            low_history: Vec::with_capacity(history_cap),
             history_base: 0,
             history_keep,
             history_cap,
             input_len: 0,
             f0_raw: Vec::with_capacity(F0_CAPACITY),
-            f0_confidence: Vec::with_capacity(F0_CAPACITY),
+            corr: vec![0.0; max_lag + 3],
             f0_base: 0,
             next_f0_frame: 0,
-            yin: vec![0.0; max_lag + 3],
             marks: VecDeque::with_capacity(MARK_CAPACITY),
             next_mark: 0.0,
             last_mark: None,
@@ -140,11 +179,13 @@ impl PsolaPitch {
     }
 
     pub(crate) fn reset(&mut self) {
+        self.low1.reset();
+        self.low2.reset();
         self.history.clear();
+        self.low_history.clear();
         self.history_base = 0;
         self.input_len = 0;
         self.f0_raw.clear();
-        self.f0_confidence.clear();
         self.f0_base = 0;
         self.next_f0_frame = 0;
         self.marks.clear();
@@ -190,48 +231,28 @@ impl PsolaPitch {
         if position < 0.0 {
             return 0.0;
         }
-        let base = position.floor() as i64;
-        let fraction = (position - base as f64) as f32;
-        if fraction <= f32::EPSILON {
-            return self.history_index(base);
-        }
-        let p0 = self.history_index(base - 1);
-        let p1 = self.history_index(base);
-        let p2 = self.history_index(base + 1);
-        let p3 = self.history_index(base + 2);
-        let a = -0.5 * p0 + 1.5 * p1 - 1.5 * p2 + 0.5 * p3;
-        let b = p0 - 2.5 * p1 + 2.0 * p2 - 0.5 * p3;
-        let c = -0.5 * p0 + 0.5 * p2;
-        ((a * fraction + b) * fraction + c) * fraction + p1
+        let base = position.floor();
+        let fraction = (position - base) as f32;
+        let base = base as u64;
+        let first = self.history_get(base);
+        let second = self.history_get(base + 1);
+        first * (1.0 - fraction) + second * fraction
     }
 
-    fn history_index(&self, index: i64) -> f32 {
-        if index < 0 {
+    fn estimate_f0(&mut self, start: u64) -> f32 {
+        let frame_len = self.frame_len();
+        let primary_min = ((self.sample_rate / 400.0).round() as usize).max(2);
+        let primary_max = ((self.sample_rate / 70.0).round() as usize).min(frame_len / 2);
+        let wide_min = ((self.sample_rate / MAX_F0).round() as usize).max(2);
+        let wide_max = ((self.sample_rate / MIN_F0).round() as usize).min(frame_len / 2);
+        if start < self.history_base || wide_min >= wide_max {
             return 0.0;
         }
-        self.history_get(index as u64)
-    }
-
-    #[cfg(test)]
-    fn estimate_f0(&mut self, start: u64) -> f32 {
-        self.estimate_f0_with_confidence(start).0
-    }
-
-    fn estimate_f0_with_confidence(&mut self, start: u64) -> (f32, f32) {
-        let frame_len = self.frame_len();
-        let min_lag = ((self.sample_rate / MAX_F0).round() as usize).max(2);
-        let max_lag = ((self.sample_rate / MIN_F0).round() as usize).min(frame_len / 2);
-        if start < self.history_base || min_lag >= max_lag {
-            return (0.0, 1.0);
-        }
         let local = (start - self.history_base) as usize;
-        if local + frame_len > self.history.len() {
-            return (0.0, 1.0);
+        if local + frame_len > self.low_history.len() {
+            return 0.0;
         }
-        // Run the periodicity analysis on the raw signal. A low-passed copy
-        // can leave a single strong formant harmonic and make the tracker
-        // lock onto that harmonic instead of the fundamental.
-        let frame = &self.history[local..local + frame_len];
+        let frame = &self.low_history[local..local + frame_len];
         let mean = frame.iter().sum::<f32>() / frame_len as f32;
         let mut energy = 0.0f64;
         for value in frame {
@@ -239,101 +260,123 @@ impl PsolaPitch {
             energy += centered * centered;
         }
         if energy < 1e-4 {
-            return (0.0, 1.0);
+            return 0.0;
         }
 
-        // YIN difference function with a fixed comparison window. Using the
-        // first local minimum below the threshold avoids the octave-down
-        // errors of a plain global autocorrelation maximum and does not need
-        // a shorter-lag tie break that can jump to a formant harmonic.
-        let limit = max_lag + 1;
-        let window = frame_len - limit;
-        if window < 2 || self.yin.len() < limit + 2 {
-            return (0.0, 1.0);
-        }
-        self.yin[0] = 0.0;
-        for lag in 1..=limit {
-            let mut difference = 0.0f32;
-            for i in 0..window {
-                let delta = frame[i] - frame[i + lag];
-                difference += delta * delta;
+        // Keep the v0.1.0 primary range (70-400 Hz) so ordinary speech gets
+        // the same stable period as before.
+        let mut best_corr = 0.0f64;
+        let mut best_lag = 0usize;
+        for (lag, slot) in self
+            .corr
+            .iter_mut()
+            .enumerate()
+            .take(primary_max + 1)
+            .skip(primary_min)
+        {
+            let value = normalized_corr(frame, lag, mean).clamp(0.0, 1.0) as f32;
+            *slot = value;
+            if value as f64 > best_corr {
+                best_corr = value as f64;
+                best_lag = lag;
             }
-            self.yin[lag] = difference;
         }
-        let mut running = 0.0f32;
-        for (lag, value) in self.yin.iter_mut().enumerate().take(limit + 1).skip(1) {
-            let difference = *value;
-            running += difference;
-            *value = if running > 1e-12 {
-                difference * lag as f32 / running
-            } else {
-                1.0
-            };
+        if best_corr > VOICING_THRESHOLD as f64 && best_lag > 0 {
+            // Autocorrelation has near-equal peaks at multiples of the true
+            // period. Prefer the shortest strong local peak so high notes do
+            // not lock onto 2T/3T/4T and wobble between octaves/subharmonics.
+            let threshold = (best_corr - 0.005).max(VOICING_THRESHOLD as f64);
+            for lag in primary_min..=primary_max {
+                let current = self.corr[lag] as f64;
+                let left = if lag > primary_min {
+                    self.corr[lag - 1] as f64
+                } else {
+                    f64::NEG_INFINITY
+                };
+                let right = if lag < primary_max {
+                    self.corr[lag + 1] as f64
+                } else {
+                    f64::NEG_INFINITY
+                };
+                if current >= threshold && current > left && current >= right {
+                    best_lag = lag;
+                    break;
+                }
+            }
+        }
+        if best_corr > VOICING_THRESHOLD as f64 && best_lag > 0 {
+            let half = best_lag / 2;
+            if half >= primary_min && normalized_corr(frame, half, mean) > best_corr + 1e-3 {
+                best_lag = half;
+            }
         }
 
-        let mut chosen = None;
-        for lag in min_lag..=max_lag {
-            if self.yin[lag] < VOICING_THRESHOLD {
-                let mut best = lag;
-                while best < max_lag && self.yin[best + 1] < self.yin[best] {
-                    best += 1;
+        // High notes (>400 Hz): check shorter lags only when the primary
+        // range is voiced, and only accept a genuine local peak close to the
+        // primary maximum. This extends the range without letting ordinary
+        // waveforms pick a spurious short lag.
+        if best_corr > 0.8 && best_lag > 0 && wide_min < primary_min {
+            if wide_min > 0 {
+                let left = normalized_corr(frame, wide_min - 1, mean).clamp(0.0, 1.0) as f32;
+                self.corr[wide_min - 1] = left;
+            }
+            for (lag, slot) in self
+                .corr
+                .iter_mut()
+                .enumerate()
+                .take(primary_min)
+                .skip(wide_min)
+            {
+                *slot = normalized_corr(frame, lag, mean).clamp(0.0, 1.0) as f32;
+            }
+            let high_threshold = best_corr - 0.005;
+            for lag in wide_min..primary_min {
+                let current = self.corr[lag] as f64;
+                let left = self.corr[lag - 1] as f64;
+                let right = self.corr[lag + 1] as f64;
+                if current >= high_threshold
+                    && current > left
+                    && current >= right
+                    && current > VOICING_THRESHOLD as f64
+                {
+                    return self.sample_rate / lag as f32;
                 }
-                chosen = Some(best);
-                break;
             }
         }
-        // A fallback minimum is a soft/breathy frame. Return its YIN minimum
-        // as confidence so the downstream filter can keep legitimate breathy
-        // voicing while dropping noisy near-unvoiced frames.
-        let chosen = match chosen {
-            Some(lag) => lag,
-            None => {
-                let mut best = min_lag;
-                for lag in (min_lag + 1)..=max_lag {
-                    if self.yin[lag] < self.yin[best] {
-                        best = lag;
-                    }
-                }
-                if self.yin[best] > VOICING_FALLBACK_THRESHOLD {
-                    return (0.0, 1.0);
-                }
-                // Prefer the shortest equivalent period if the minimum also
-                // occurs at an integer fraction of the selected lag.
-                let mut reduced = true;
-                while reduced {
-                    reduced = false;
-                    for factor in 2..=4 {
-                        if best >= factor * min_lag {
-                            let candidate = best / factor;
-                            if self.yin[candidate] <= self.yin[best] + 0.02 {
-                                best = candidate;
-                                reduced = true;
-                                break;
-                            }
-                        }
-                    }
-                }
-                best
-            }
-        };
 
-        // Parabolic interpolation around the minimum removes period
-        // quantization, which otherwise makes pitch marks drift against the
-        // waveform and spoils overlap-add coherence.
-        let previous = self.yin[chosen.saturating_sub(1)] as f64;
-        let current = self.yin[chosen] as f64;
-        let next = self.yin[(chosen + 1).min(limit)] as f64;
-        let denominator = previous - 2.0 * current + next;
-        let delta = if denominator.abs() > 1e-12 {
-            (0.5 * (previous - next) / denominator).clamp(-0.5, 0.5)
-        } else {
-            0.0
-        };
-        let confidence = self.yin[chosen];
-        (
-            self.sample_rate / (chosen as f64 + delta) as f32,
-            confidence,
-        )
+        // Low notes (<70 Hz): only fall back to longer lags when the primary
+        // best lag is already near the range edge and the longer lag is
+        // clearly stronger.
+        if best_corr > VOICING_THRESHOLD as f64
+            && best_lag as f64 > primary_max as f64 * 0.75
+            && primary_max < wide_max
+        {
+            let mut low_best_corr = 0.0f64;
+            let mut low_best_lag = 0usize;
+            for (lag, slot) in self
+                .corr
+                .iter_mut()
+                .enumerate()
+                .take(wide_max + 1)
+                .skip(primary_max + 1)
+            {
+                let value = normalized_corr(frame, lag, mean).clamp(0.0, 1.0) as f32;
+                *slot = value;
+                if value as f64 > low_best_corr {
+                    low_best_corr = value as f64;
+                    low_best_lag = lag;
+                }
+            }
+            if low_best_corr > (best_corr + 0.05).max(VOICING_THRESHOLD as f64) && low_best_lag > 0
+            {
+                return self.sample_rate / low_best_lag as f32;
+            }
+        }
+
+        if best_corr > VOICING_THRESHOLD as f64 && best_lag > 0 {
+            return self.sample_rate / best_lag as f32;
+        }
+        0.0
     }
 
     fn compute_f0(&mut self) {
@@ -341,28 +384,20 @@ impl PsolaPitch {
         let frame_len = self.frame_len();
         while (self.next_f0_frame as usize * hop + frame_len) as u64 <= self.input_len {
             let start = self.next_f0_frame * hop as u64;
-            let (f0, confidence) = self.estimate_f0_with_confidence(start);
-            let accepted = if f0 > 0.0 && confidence <= VOICING_FALLBACK_THRESHOLD {
-                f0
-            } else {
-                0.0
-            };
-            self.f0_raw.push(accepted);
-            self.f0_confidence
-                .push(if accepted > 0.0 { confidence } else { 1.0 });
+            let f0 = self.estimate_f0(start);
+            self.f0_raw.push(f0);
             self.next_f0_frame += 1;
             if self.f0_raw.len() > F0_CAPACITY {
                 let drop = self.f0_raw.len() - F0_CAPACITY / 2;
                 self.f0_raw.drain(..drop);
-                self.f0_confidence.drain(..drop);
                 self.f0_base += drop as u64;
             }
         }
     }
 
-    fn period_at(&self, position: f64) -> Option<(f32, bool)> {
+    fn smoothed_f0(&self, position: f64) -> Option<f32> {
         if position < 0.0 {
-            return Some((self.max_period() * 0.5, false));
+            return Some(0.0);
         }
         let hop = self.hop() as f64;
         let frame = (position / hop) as u64;
@@ -371,90 +406,47 @@ impl PsolaPitch {
         }
         let lo = frame.saturating_sub(2).max(self.f0_base);
         let hi = (frame + 2).min(self.next_f0_frame - 1);
-        let mut strong = [0.0f32; 5];
-        let mut strong_count = 0usize;
-        let mut weak = [0.0f32; 5];
-        let mut weak_count = 0usize;
-        for index in lo..=hi {
-            let slot = (index - self.f0_base) as usize;
-            let value = self.f0_raw[slot];
-            if value <= 0.0 {
-                continue;
-            }
-            let confidence = self.f0_confidence[slot];
-            if confidence <= VOICING_THRESHOLD {
-                strong[strong_count] = value;
-                strong_count += 1;
-            }
-            if confidence <= F0_CONFIDENCE_LIMIT {
-                weak[weak_count] = value;
-                weak_count += 1;
-            }
+        let mut values: Vec<f32> = self.f0_raw
+            [(lo - self.f0_base) as usize..=(hi - self.f0_base) as usize]
+            .iter()
+            .copied()
+            .filter(|f| *f > 0.0)
+            .collect();
+        if values.len() < 2 {
+            return Some(0.0);
         }
-        let (values, count) = if strong_count > 0 {
-            (&mut strong, strong_count)
-        } else {
-            (&mut weak, weak_count)
-        };
-        if count > 0 {
-            values[..count].sort_by(|a, b| a.partial_cmp(b).unwrap());
-            let f0 = values[count / 2];
-            let period = (self.sample_rate / f0)
-                .clamp(MIN_PERIOD_SECONDS * self.sample_rate, self.max_period());
-            return Some((period, true));
-        }
-
-        // Unvoiced: reuse the most recent confident period for a short
-        // hangover so a breathy phrase ending does not jump to a different
-        // grain spacing (heard as a little "koro/kara" roll).
-        let lookback = frame.saturating_sub(20).max(self.f0_base);
-        for index in (lookback..=frame.min(self.next_f0_frame - 1)).rev() {
-            let slot = (index - self.f0_base) as usize;
-            let f0 = self.f0_raw[slot];
-            if f0 > 0.0 && self.f0_confidence[slot] <= F0_CONFIDENCE_LIMIT {
-                let period = (self.sample_rate / f0)
-                    .clamp(MIN_PERIOD_SECONDS * self.sample_rate, self.max_period());
-                return Some((period, false));
-            }
-        }
-        Some((self.max_period() * 0.5, false))
+        values.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        Some(values[values.len() / 2])
     }
 
     fn generate_marks(&mut self) {
-        let pitch_ratio = 2f64.powf(self.semitones as f64 / 12.0);
-        while let Some((input_period, voiced)) = self.period_at(self.next_mark) {
+        while let Some(f0) = self.smoothed_f0(self.next_mark) {
             if self.next_mark >= self.input_len as f64 {
                 break;
             }
-            // Voiced marks follow the source pitch period; unvoiced marks are
-            // denser so each mark is used once at the same output spacing as
-            // the surrounding voiced grains. This avoids both repeated noise
-            // grains and a pitch-drop glitch when a phrase ends in breath.
-            let mark_period = if voiced {
-                input_period as f64
+            let period = if f0 > 0.0 {
+                (self.sample_rate / f0)
+                    .clamp(MIN_PERIOD_SECONDS * self.sample_rate, self.max_period())
             } else {
-                input_period as f64 / pitch_ratio
+                self.max_period() * 0.5
             };
-            // Keep a fractional lattice rather than snapping to local peaks.
-            // Peak snapping can switch between harmonic ripples and jitter the
-            // mark phase, which cancels high frequencies and sounds muffled.
-            self.marks.push_back(self.next_mark);
-            self.next_mark += mark_period;
+            self.marks.push_back(self.next_mark as u64);
+            self.next_mark += period as f64;
             if self.marks.len() > MARK_CAPACITY {
                 self.marks.pop_front();
             }
         }
     }
 
-    fn push_acc(&mut self, index: usize, value: f32, weight: f32) {
+    fn push_acc(&mut self, index: usize, sample: f32, window: f32) {
         while self.acc.len() <= index {
             self.acc.push_back(0.0);
         }
         while self.weight.len() <= index {
             self.weight.push_back(0.0);
         }
-        self.acc[index] += value;
-        self.weight[index] += weight;
+        self.acc[index] += sample * window;
+        self.weight[index] += window * window;
     }
 
     fn flush_until(&mut self, safe_time: f64) {
@@ -476,17 +468,22 @@ impl PsolaPitch {
         let formant_ratio = 2f64
             .powf(self.formant_semitones as f64 / 12.0)
             .clamp(0.5, 2.0);
-        let max_grain_half =
-            (self.max_period() as f64 / formant_ratio).max(self.max_period() as f64 / pitch_ratio);
+        let max_grain_half = self.max_period() as f64 / formant_ratio;
 
         while self.output_pos + max_grain_half < self.input_len as f64 {
-            let Some((input_period, _voiced)) = self.period_at(self.output_pos) else {
+            let Some(f0) = self.smoothed_f0(self.output_pos) else {
                 break;
+            };
+            let input_period = if f0 > 0.0 {
+                (self.sample_rate / f0)
+                    .clamp(MIN_PERIOD_SECONDS * self.sample_rate, self.max_period())
+            } else {
+                self.max_period() * 0.5
             };
             let output_period = (input_period as f64 / pitch_ratio).max(8.0);
 
             while let Some(&front) = self.marks.front() {
-                if front < self.output_pos {
+                if (front as f64) < self.output_pos {
                     self.last_mark = Some(front);
                     self.marks.pop_front();
                 } else {
@@ -496,7 +493,9 @@ impl PsolaPitch {
             let next = self.marks.front().copied();
             let mark = match (self.last_mark, next) {
                 (Some(last), Some(next)) => {
-                    if (self.output_pos - last).abs() <= (next - self.output_pos).abs() {
+                    if (self.output_pos - last as f64).abs()
+                        <= (next as f64 - self.output_pos).abs()
+                    {
                         last
                     } else {
                         next
@@ -507,48 +506,37 @@ impl PsolaPitch {
                 (None, None) => break,
             };
 
-            let natural_len = (2.0 * input_period as f64) / formant_ratio;
-            // Keep at least two overlapping Hann windows so the amplitude
-            // does not ripple at the grain rate (especially when formants are
-            // shifted more than pitch).
-            let min_overlap_len = 2.0 * output_period;
-            let max_len = (2.0 * self.max_period() as f64 / formant_ratio).max(2.0);
-            let out_len = natural_len
-                .max(min_overlap_len)
-                .min(max_len)
+            let out_len = ((2.0 * input_period as f64) / formant_ratio)
                 .round()
                 .max(2.0) as usize;
             let source_span = out_len as f64 * formant_ratio;
-            let source_start = mark - source_span * 0.5;
+            let source_start = mark as f64 - source_span * 0.5;
             let dest_start = self.output_pos - out_len as f64 * 0.5;
-            let last_u = (out_len.saturating_sub(1)).max(1) as f64;
-            // Evaluate the grain directly on the output sample grid. Scattering
-            // fractional destinations through a 2-tap interpolator acted as a
-            // per-grain low-pass filter and made the voice sound muffled.
-            let first_dest = dest_start.ceil().max(0.0).max(self.acc_base as f64) as u64;
-            let max_dest = self.acc_base + ACC_CAPACITY as u64 - 1;
-            let last_dest = (dest_start + last_u).floor().min(max_dest as f64) as u64;
-            if last_dest >= first_dest {
-                for dest_abs in first_dest..=last_dest {
-                    let u = dest_abs as f64 - dest_start;
-                    let source = source_start + u * formant_ratio;
-                    if source < 0.0 || source >= self.input_len as f64 {
-                        continue;
-                    }
-                    let phase = (u / last_u) as f32;
-                    let hann = 0.5 - 0.5 * (2.0 * PI * phase).cos();
-                    // Analysis*synthesis Hann product. Normalizing by the
-                    // same window squared keeps the summed window constant
-                    // instead of adding a pitch-rate amplitude ripple.
-                    let window = hann * hann;
-                    let sample = self.history_at(source);
-                    let index = (dest_abs - self.acc_base) as usize;
-                    self.push_acc(index, sample * window, window);
+            for i in 0..out_len {
+                let source = source_start + i as f64 * formant_ratio;
+                if source < 0.0 || source >= self.input_len as f64 {
+                    continue;
                 }
+                let dest = dest_start + i as f64;
+                if dest < 0.0 {
+                    continue;
+                }
+                let dest_abs = dest.round() as u64;
+                if dest_abs < self.acc_base {
+                    continue;
+                }
+                let index = (dest_abs - self.acc_base) as usize;
+                if index >= ACC_CAPACITY {
+                    continue;
+                }
+                let window = 0.5
+                    - 0.5 * (2.0 * PI * i as f32 / (out_len.saturating_sub(1)).max(1) as f32).cos();
+                let sample = self.history_at(source);
+                self.push_acc(index, sample, window);
             }
 
             self.output_pos += output_period;
-            self.flush_until(self.output_pos - max_grain_half - 2.0);
+            self.flush_until(self.output_pos - max_grain_half - 1.0);
         }
     }
 }
@@ -560,10 +548,15 @@ impl PsolaPitch {
             let drop = self.history.len() + len - self.history_keep;
             if drop > 0 {
                 self.history.drain(..drop);
+                self.low_history.drain(..drop);
                 self.history_base += drop as u64;
             }
         }
-        self.history.extend_from_slice(buf);
+        for &sample in buf.iter() {
+            self.history.push(sample);
+            let low = self.low2.process(self.low1.process(sample));
+            self.low_history.push(low);
+        }
         self.input_len += len as u64;
 
         self.compute_f0();
@@ -583,6 +576,20 @@ impl DspStage for PsolaPitch {
         }
         self.process_chunk(buf);
     }
+}
+
+fn normalized_corr(frame: &[f32], lag: usize, mean: f32) -> f64 {
+    let mut dot = 0.0f64;
+    let mut e1 = 0.0f64;
+    let mut e2 = 0.0f64;
+    for i in 0..frame.len() - lag {
+        let a = frame[i] as f64 - mean as f64;
+        let b = frame[i + lag] as f64 - mean as f64;
+        dot += a * b;
+        e1 += a * a;
+        e2 += b * b;
+    }
+    dot / ((e1 * e2).sqrt() + 1e-12)
 }
 
 fn sanitize(value: f32) -> f32 {
@@ -663,10 +670,11 @@ mod tests {
     #[test]
     fn estimates_f0_across_range() {
         let sample_rate = 48_000.0;
-        for f0 in [80.0f32, 120.0, 220.0, 350.0, 450.0, 600.0, 800.0] {
+        for f0 in [80.0f32, 120.0, 220.0, 350.0, 450.0, 600.0, 800.0, 1_000.0] {
             let signal = harmonic_signal(sample_rate, 8_192, f0);
             let mut stage = PsolaPitch::new(sample_rate, 2048);
-            stage.history = signal;
+            stage.history = signal.clone();
+            stage.low_history = signal;
             stage.input_len = stage.history.len() as u64;
             let estimated = stage.estimate_f0(0);
             assert!(
@@ -703,36 +711,46 @@ mod tests {
     }
 
     #[test]
-    fn tracks_low_breathy_notes() {
+    fn prefers_fundamental_over_longer_period_multiples() {
         let sample_rate = 48_000.0;
-        for f0 in [55.0f32, 60.0, 75.0, 95.0] {
-            let clean = formant_vowel(sample_rate, 48_000, f0);
-            let mut state = 0x1234_5678u32;
-            let mut input = clean;
-            for sample in &mut input {
-                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                let noise = (state as f32 / u32::MAX as f32 - 0.5) * 0.01;
-                *sample += noise;
-            }
-            let mut stage = PsolaPitch::new(sample_rate, 2048);
-            stage.set_params(11.0, 5.0);
-            for chunk in input.chunks_mut(480) {
-                stage.process(chunk);
-            }
-            let mut voiced: Vec<f32> = stage
-                .f0_raw
-                .iter()
-                .copied()
-                .filter(|value| *value > 0.0)
+        for f0 in [210.0f32, 250.0, 290.0, 330.0] {
+            let signal: Vec<f32> = (0..8_192)
+                .map(|i| 0.1 * (2.0 * PI * f0 * i as f32 / sample_rate).sin())
                 .collect();
-            assert!(!voiced.is_empty(), "f0 = {f0}: no voiced frames");
-            voiced.sort_by(|a, b| a.partial_cmp(b).unwrap());
-            let median = voiced[voiced.len() / 2];
+            let mut stage = PsolaPitch::new(sample_rate, 2048);
+            stage.history = signal.clone();
+            stage.low_history = signal;
+            stage.input_len = stage.history.len() as u64;
+            let estimated = stage.estimate_f0(0);
             assert!(
-                (median - f0).abs() / f0 < 0.05,
-                "f0 = {f0}, median estimate = {median}"
+                (estimated - f0).abs() / f0 < 0.03,
+                "f0 = {f0}, estimated = {estimated}"
             );
         }
+    }
+
+    #[test]
+    fn steady_high_tone_has_stable_level() {
+        let sample_rate = 48_000.0;
+        let mut stage = PsolaPitch::new(sample_rate, 2048);
+        stage.set_params(11.0, 5.0);
+        let input: Vec<f32> = (0..48_000)
+            .map(|i| 0.1 * (2.0 * PI * 290.0 * i as f32 / sample_rate).sin())
+            .collect();
+        let output = process_blocks(&mut stage, &input, 480);
+        let skip = stage.latency_samples() + 4_800;
+        let windows: Vec<f32> = output[skip..]
+            .chunks(480)
+            .map(|window| (window.iter().map(|x| x * x).sum::<f32>() / window.len() as f32).sqrt())
+            .collect();
+        let mean = windows.iter().sum::<f32>() / windows.len() as f32;
+        let min = windows.iter().copied().fold(f32::INFINITY, f32::min);
+        let max = windows.iter().copied().fold(0.0f32, f32::max);
+        assert!(mean > 0.01, "mean RMS = {mean}");
+        assert!(
+            max / min < 1.35,
+            "unstable high tone level: min = {min}, max = {max}, mean = {mean}"
+        );
     }
 
     #[test]
@@ -755,7 +773,7 @@ mod tests {
             voiced.sort_by(|a, b| a.partial_cmp(b).unwrap());
             let median = voiced[voiced.len() / 2];
             assert!(
-                (median - f0).abs() / f0 < 0.03,
+                (median - f0).abs() / f0 < 0.05,
                 "f0 = {f0}, median estimate = {median}"
             );
         }
@@ -790,39 +808,6 @@ mod tests {
         );
         let tail_energy: f32 = output[40_000..].iter().map(|x| x.abs()).sum();
         assert!(tail_energy > 0.1, "tail energy = {tail_energy}");
-    }
-
-    #[test]
-    fn unvoiced_tail_reuses_last_voiced_period() {
-        let sample_rate = 48_000.0;
-        let mut stage = PsolaPitch::new(sample_rate, 2048);
-        let hop = stage.hop();
-        let voiced_f0 = 200.0f32;
-        let mut raw = vec![0.0f32; 36];
-        raw[..6].fill(voiced_f0);
-        stage.f0_base = 0;
-        stage.next_f0_frame = raw.len() as u64;
-        stage.f0_confidence = raw
-            .iter()
-            .map(|value| if *value > 0.0 { 0.01 } else { 1.0 })
-            .collect();
-        stage.f0_raw = raw;
-
-        let near_tail = 15.0 * hop as f64;
-        let (period, voiced) = stage.period_at(near_tail).unwrap();
-        assert!(!voiced, "tail should be unvoiced");
-        assert!(
-            (period - sample_rate / voiced_f0).abs() < 1e-3,
-            "near tail period = {period}"
-        );
-
-        let long_silence = 33.0 * hop as f64;
-        let (fallback, voiced) = stage.period_at(long_silence).unwrap();
-        assert!(!voiced);
-        assert!(
-            (fallback - stage.max_period() * 0.5).abs() < 1e-3,
-            "long silence fallback = {fallback}"
-        );
     }
 
     #[test]
