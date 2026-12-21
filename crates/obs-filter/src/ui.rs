@@ -222,7 +222,13 @@ pub(crate) unsafe extern "C" fn get_properties(data: *mut c_void) -> *mut ObsPro
                     ffi::OBS_TEXT_INFO,
                 );
             }
-            if let Ok(text) = CString::new(format!("v{}", env!("PLUGIN_VERSION"))) {
+            // Keep the build time visible so local/uncommitted rebuilds can
+            // be told apart in OBS even when the version number is unchanged.
+            if let Ok(text) = CString::new(format!(
+                "v{} ({})",
+                env!("PLUGIN_VERSION"),
+                env!("PLUGIN_BUILD_TIME")
+            )) {
                 ffi::obs_properties_add_text(
                     props,
                     c"version".as_ptr(),
