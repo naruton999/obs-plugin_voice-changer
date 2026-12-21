@@ -1,16 +1,12 @@
 use crate::params::Params;
 use crate::smooth::LinearSmoother;
 use crate::stages::DspStage;
-use crate::stages::compressor::CompressorStage;
 use crate::stages::formant::FormantStage;
-use crate::stages::gain::GainStage;
-use crate::stages::gate::GateStage;
 use crate::stages::hpf::HighPassStage;
 use crate::stages::pitch::PitchStage;
 use crate::stages::psola::PsolaPitch;
 use crate::stages::pv_pitch::PhaseVocoderPitch;
 use crate::stages::soft_clip::SoftClipStage;
-use crate::stages::tone::ToneStage;
 
 /// Ring buffer length for the latency-maintaining bypass. Large enough for
 /// the maximum pitch + formant latency at 48 kHz.
@@ -25,9 +21,7 @@ pub struct VoiceChanger {
     max_block_size: usize,
     params: Params,
 
-    input_gain: GainStage,
     hpf: HighPassStage,
-    gate: GateStage,
     pitch: PitchStage,
     pv_pitch: PhaseVocoderPitch,
     psola: PsolaPitch,
@@ -35,9 +29,6 @@ pub struct VoiceChanger {
     psola_active: bool,
     formant: FormantStage,
     formant_active: bool,
-    tone: ToneStage,
-    compressor: CompressorStage,
-    output_gain: GainStage,
     soft_clip: SoftClipStage,
 
     bypass_mix: LinearSmoother,
@@ -69,9 +60,7 @@ impl VoiceChanger {
             sample_rate,
             max_block_size,
             params: Params::default(),
-            input_gain: GainStage::new(param_ramp),
             hpf: HighPassStage::new(sample_rate, param_ramp),
-            gate: GateStage::new(sample_rate),
             pitch: PitchStage::new(sample_rate, max_block_size),
             pv_pitch: PhaseVocoderPitch::new(sample_rate, max_block_size),
             psola: PsolaPitch::new(sample_rate, max_block_size),
@@ -79,9 +68,6 @@ impl VoiceChanger {
             psola_active: false,
             formant: FormantStage::new(sample_rate, max_block_size),
             formant_active: false,
-            tone: ToneStage::new(sample_rate),
-            compressor: CompressorStage::new(sample_rate),
-            output_gain: GainStage::new(param_ramp),
             soft_clip: SoftClipStage::new(),
             bypass_mix: LinearSmoother::new(0.0, bypass_ramp),
             dry_buf: vec![0.0; max_block_size],
@@ -169,16 +155,7 @@ impl VoiceChanger {
 
     fn apply_params(&mut self) {
         let params = self.params;
-        self.input_gain.set_gain_db(params.input_gain_db);
         self.hpf.set_cutoff_hz(params.hpf_hz);
-        self.gate.set_params(
-            params.gate_enabled,
-            params.gate_threshold_db,
-            params.gate_ratio,
-            params.gate_attack_ms,
-            params.gate_release_ms,
-            params.gate_hold_ms,
-        );
         self.pitch.set_semitones(params.pitch_semitones);
         // PSOLA shifts formants inside its grains, so its formant control is
         // the desired total shift rather than a pitch-compensated difference.
@@ -225,17 +202,6 @@ impl VoiceChanger {
         }
         self.formant
             .set_params(params.formant_enabled, formant_stage);
-        self.tone
-            .set_params(params.tone_low_db, params.tone_mid_db, params.tone_high_db);
-        self.compressor.set_params(
-            params.compressor_enabled,
-            params.compressor_threshold_db,
-            params.compressor_ratio,
-            params.compressor_attack_ms,
-            params.compressor_release_ms,
-            params.compressor_makeup_db,
-        );
-        self.output_gain.set_gain_db(params.output_gain_db);
         self.bypass_mix
             .set_target(if params.bypass { 1.0 } else { 0.0 });
     }
@@ -266,9 +232,7 @@ impl VoiceChanger {
             self.dry_pos = (self.dry_pos + 1) % DRY_DELAY_CAPACITY;
         }
 
-        self.input_gain.process(buf);
         self.hpf.process(buf);
-        self.gate.process(buf);
         if self.psola_active {
             self.psola.process(buf);
         } else if self.phase_vocoder {
@@ -279,9 +243,6 @@ impl VoiceChanger {
         if self.formant_active {
             self.formant.process(buf);
         }
-        self.tone.process(buf);
-        self.compressor.process(buf);
-        self.output_gain.process(buf);
         self.soft_clip.process(buf);
 
         if need_dry {
@@ -303,16 +264,11 @@ impl VoiceChanger {
     }
 
     fn reset_stages(&mut self) {
-        self.input_gain.reset();
         self.hpf.reset();
-        self.gate.reset();
         self.pitch.reset();
         self.pv_pitch.reset();
         self.psola.reset();
         self.formant.reset();
-        self.tone.reset();
-        self.compressor.reset();
-        self.output_gain.reset();
         self.soft_clip.reset();
         self.dry_delay.fill(0.0);
         self.dry_pos = 0;

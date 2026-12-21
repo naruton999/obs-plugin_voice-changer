@@ -33,43 +33,7 @@ pub(crate) unsafe extern "C" fn get_defaults(settings: *mut ObsData) {
 
         let defaults = Preset::default();
         unsafe {
-            ffi::obs_data_set_default_double(
-                settings,
-                c"input_gain_db".as_ptr(),
-                defaults.input_gain_db as f64,
-            );
             ffi::obs_data_set_default_double(settings, c"hpf_hz".as_ptr(), defaults.hpf_hz as f64);
-
-            ffi::obs_data_set_default_bool(
-                settings,
-                c"gate_enabled".as_ptr(),
-                defaults.gate_enabled,
-            );
-            ffi::obs_data_set_default_double(
-                settings,
-                c"gate_threshold_db".as_ptr(),
-                defaults.gate_threshold_db as f64,
-            );
-            ffi::obs_data_set_default_double(
-                settings,
-                c"gate_ratio".as_ptr(),
-                defaults.gate_ratio as f64,
-            );
-            ffi::obs_data_set_default_double(
-                settings,
-                c"gate_attack_ms".as_ptr(),
-                defaults.gate_attack_ms as f64,
-            );
-            ffi::obs_data_set_default_double(
-                settings,
-                c"gate_release_ms".as_ptr(),
-                defaults.gate_release_ms as f64,
-            );
-            ffi::obs_data_set_default_double(
-                settings,
-                c"gate_hold_ms".as_ptr(),
-                defaults.gate_hold_ms as f64,
-            );
 
             ffi::obs_data_set_default_double(
                 settings,
@@ -94,56 +58,6 @@ pub(crate) unsafe extern "C" fn get_defaults(settings: *mut ObsData) {
                 defaults.formant_semitones as f64,
             );
 
-            ffi::obs_data_set_default_double(
-                settings,
-                c"output_gain_db".as_ptr(),
-                defaults.output_gain_db as f64,
-            );
-            ffi::obs_data_set_default_double(
-                settings,
-                c"tone_low_db".as_ptr(),
-                defaults.tone_low_db as f64,
-            );
-            ffi::obs_data_set_default_double(
-                settings,
-                c"tone_mid_db".as_ptr(),
-                defaults.tone_mid_db as f64,
-            );
-            ffi::obs_data_set_default_double(
-                settings,
-                c"tone_high_db".as_ptr(),
-                defaults.tone_high_db as f64,
-            );
-            ffi::obs_data_set_default_bool(
-                settings,
-                c"compressor_enabled".as_ptr(),
-                defaults.compressor_enabled,
-            );
-            ffi::obs_data_set_default_double(
-                settings,
-                c"compressor_threshold_db".as_ptr(),
-                defaults.compressor_threshold_db as f64,
-            );
-            ffi::obs_data_set_default_double(
-                settings,
-                c"compressor_ratio".as_ptr(),
-                defaults.compressor_ratio as f64,
-            );
-            ffi::obs_data_set_default_double(
-                settings,
-                c"compressor_attack_ms".as_ptr(),
-                defaults.compressor_attack_ms as f64,
-            );
-            ffi::obs_data_set_default_double(
-                settings,
-                c"compressor_release_ms".as_ptr(),
-                defaults.compressor_release_ms as f64,
-            );
-            ffi::obs_data_set_default_double(
-                settings,
-                c"compressor_makeup_db".as_ptr(),
-                defaults.compressor_makeup_db as f64,
-            );
             ffi::obs_data_set_default_bool(settings, c"bypass".as_ptr(), false);
             ffi::obs_data_set_default_string(
                 settings,
@@ -283,18 +197,6 @@ pub(crate) unsafe extern "C" fn get_properties(data: *mut c_void) -> *mut ObsPro
                 ffi::obs_property_set_enabled(formant, independent);
             }
 
-            let input_gain = ffi::obs_properties_add_float_slider(
-                props,
-                c"input_gain_db".as_ptr(),
-                c"入力ゲイン".as_ptr(),
-                -24.0,
-                24.0,
-                0.1,
-            );
-            if !input_gain.is_null() {
-                ffi::obs_property_float_set_suffix(input_gain, c" dB".as_ptr());
-            }
-
             let hpf = ffi::obs_properties_add_float_slider(
                 props,
                 c"hpf_hz".as_ptr(),
@@ -305,170 +207,6 @@ pub(crate) unsafe extern "C" fn get_properties(data: *mut c_void) -> *mut ObsPro
             );
             if !hpf.is_null() {
                 ffi::obs_property_float_set_suffix(hpf, c" Hz".as_ptr());
-            }
-
-            ffi::obs_properties_add_bool(props, c"gate_enabled".as_ptr(), c"ゲート".as_ptr());
-            let threshold = ffi::obs_properties_add_float_slider(
-                props,
-                c"gate_threshold_db".as_ptr(),
-                c"ゲート Threshold".as_ptr(),
-                -60.0,
-                -20.0,
-                0.1,
-            );
-            if !threshold.is_null() {
-                ffi::obs_property_float_set_suffix(threshold, c" dB".as_ptr());
-            }
-            let ratio = ffi::obs_properties_add_float_slider(
-                props,
-                c"gate_ratio".as_ptr(),
-                c"ゲート Ratio".as_ptr(),
-                2.0,
-                20.0,
-                0.1,
-            );
-            if !ratio.is_null() {
-                ffi::obs_property_float_set_suffix(ratio, c"".as_ptr());
-            }
-            let attack = ffi::obs_properties_add_float_slider(
-                props,
-                c"gate_attack_ms".as_ptr(),
-                c"ゲート Attack".as_ptr(),
-                1.0,
-                20.0,
-                0.1,
-            );
-            if !attack.is_null() {
-                ffi::obs_property_float_set_suffix(attack, c" ms".as_ptr());
-            }
-            let release = ffi::obs_properties_add_float_slider(
-                props,
-                c"gate_release_ms".as_ptr(),
-                c"ゲート Release".as_ptr(),
-                50.0,
-                500.0,
-                1.0,
-            );
-            if !release.is_null() {
-                ffi::obs_property_float_set_suffix(release, c" ms".as_ptr());
-            }
-            let hold = ffi::obs_properties_add_float_slider(
-                props,
-                c"gate_hold_ms".as_ptr(),
-                c"ゲート Hold".as_ptr(),
-                0.0,
-                200.0,
-                1.0,
-            );
-            if !hold.is_null() {
-                ffi::obs_property_float_set_suffix(hold, c" ms".as_ptr());
-            }
-
-            let tone_low = ffi::obs_properties_add_float_slider(
-                props,
-                c"tone_low_db".as_ptr(),
-                c"低域 (250Hz)".as_ptr(),
-                -12.0,
-                12.0,
-                0.1,
-            );
-            if !tone_low.is_null() {
-                ffi::obs_property_float_set_suffix(tone_low, c" dB".as_ptr());
-            }
-            let tone_mid = ffi::obs_properties_add_float_slider(
-                props,
-                c"tone_mid_db".as_ptr(),
-                c"プレゼンス (2.5kHz)".as_ptr(),
-                -12.0,
-                12.0,
-                0.1,
-            );
-            if !tone_mid.is_null() {
-                ffi::obs_property_float_set_suffix(tone_mid, c" dB".as_ptr());
-            }
-            let tone_high = ffi::obs_properties_add_float_slider(
-                props,
-                c"tone_high_db".as_ptr(),
-                c"高域 (5kHz)".as_ptr(),
-                -12.0,
-                12.0,
-                0.1,
-            );
-            if !tone_high.is_null() {
-                ffi::obs_property_float_set_suffix(tone_high, c" dB".as_ptr());
-            }
-
-            ffi::obs_properties_add_bool(
-                props,
-                c"compressor_enabled".as_ptr(),
-                c"コンプレッサー".as_ptr(),
-            );
-            let comp_threshold = ffi::obs_properties_add_float_slider(
-                props,
-                c"compressor_threshold_db".as_ptr(),
-                c"コンプ Threshold".as_ptr(),
-                -40.0,
-                0.0,
-                0.1,
-            );
-            if !comp_threshold.is_null() {
-                ffi::obs_property_float_set_suffix(comp_threshold, c" dB".as_ptr());
-            }
-            let comp_ratio = ffi::obs_properties_add_float_slider(
-                props,
-                c"compressor_ratio".as_ptr(),
-                c"コンプ Ratio".as_ptr(),
-                1.0,
-                10.0,
-                0.1,
-            );
-            if !comp_ratio.is_null() {
-                ffi::obs_property_float_set_suffix(comp_ratio, c":1".as_ptr());
-            }
-            let comp_attack = ffi::obs_properties_add_float_slider(
-                props,
-                c"compressor_attack_ms".as_ptr(),
-                c"コンプ Attack".as_ptr(),
-                1.0,
-                100.0,
-                0.1,
-            );
-            if !comp_attack.is_null() {
-                ffi::obs_property_float_set_suffix(comp_attack, c" ms".as_ptr());
-            }
-            let comp_release = ffi::obs_properties_add_float_slider(
-                props,
-                c"compressor_release_ms".as_ptr(),
-                c"コンプ Release".as_ptr(),
-                10.0,
-                500.0,
-                1.0,
-            );
-            if !comp_release.is_null() {
-                ffi::obs_property_float_set_suffix(comp_release, c" ms".as_ptr());
-            }
-            let comp_makeup = ffi::obs_properties_add_float_slider(
-                props,
-                c"compressor_makeup_db".as_ptr(),
-                c"コンプ Makeup".as_ptr(),
-                0.0,
-                12.0,
-                0.1,
-            );
-            if !comp_makeup.is_null() {
-                ffi::obs_property_float_set_suffix(comp_makeup, c" dB".as_ptr());
-            }
-
-            let output_gain = ffi::obs_properties_add_float_slider(
-                props,
-                c"output_gain_db".as_ptr(),
-                c"出力ゲイン".as_ptr(),
-                -24.0,
-                24.0,
-                0.1,
-            );
-            if !output_gain.is_null() {
-                ffi::obs_property_float_set_suffix(output_gain, c" dB".as_ptr());
             }
 
             ffi::obs_properties_add_bool(props, c"bypass".as_ptr(), c"遅延維持バイパス".as_ptr());
@@ -569,35 +307,7 @@ unsafe extern "C" fn apply_preset(
         };
 
         unsafe {
-            ffi::obs_data_set_double(
-                settings,
-                c"input_gain_db".as_ptr(),
-                preset.input_gain_db as f64,
-            );
             ffi::obs_data_set_double(settings, c"hpf_hz".as_ptr(), preset.hpf_hz as f64);
-
-            ffi::obs_data_set_bool(settings, c"gate_enabled".as_ptr(), preset.gate_enabled);
-            ffi::obs_data_set_double(
-                settings,
-                c"gate_threshold_db".as_ptr(),
-                preset.gate_threshold_db as f64,
-            );
-            ffi::obs_data_set_double(settings, c"gate_ratio".as_ptr(), preset.gate_ratio as f64);
-            ffi::obs_data_set_double(
-                settings,
-                c"gate_attack_ms".as_ptr(),
-                preset.gate_attack_ms as f64,
-            );
-            ffi::obs_data_set_double(
-                settings,
-                c"gate_release_ms".as_ptr(),
-                preset.gate_release_ms as f64,
-            );
-            ffi::obs_data_set_double(
-                settings,
-                c"gate_hold_ms".as_ptr(),
-                preset.gate_hold_ms as f64,
-            );
 
             ffi::obs_data_set_double(
                 settings,
@@ -622,48 +332,6 @@ unsafe extern "C" fn apply_preset(
                 preset.formant_semitones as f64,
             );
 
-            ffi::obs_data_set_double(
-                settings,
-                c"output_gain_db".as_ptr(),
-                preset.output_gain_db as f64,
-            );
-            ffi::obs_data_set_double(settings, c"tone_low_db".as_ptr(), preset.tone_low_db as f64);
-            ffi::obs_data_set_double(settings, c"tone_mid_db".as_ptr(), preset.tone_mid_db as f64);
-            ffi::obs_data_set_double(
-                settings,
-                c"tone_high_db".as_ptr(),
-                preset.tone_high_db as f64,
-            );
-            ffi::obs_data_set_bool(
-                settings,
-                c"compressor_enabled".as_ptr(),
-                preset.compressor_enabled,
-            );
-            ffi::obs_data_set_double(
-                settings,
-                c"compressor_threshold_db".as_ptr(),
-                preset.compressor_threshold_db as f64,
-            );
-            ffi::obs_data_set_double(
-                settings,
-                c"compressor_ratio".as_ptr(),
-                preset.compressor_ratio as f64,
-            );
-            ffi::obs_data_set_double(
-                settings,
-                c"compressor_attack_ms".as_ptr(),
-                preset.compressor_attack_ms as f64,
-            );
-            ffi::obs_data_set_double(
-                settings,
-                c"compressor_release_ms".as_ptr(),
-                preset.compressor_release_ms as f64,
-            );
-            ffi::obs_data_set_double(
-                settings,
-                c"compressor_makeup_db".as_ptr(),
-                preset.compressor_makeup_db as f64,
-            );
             ffi::obs_data_set_bool(settings, c"bypass".as_ptr(), false);
             if let Ok(cfile) = CString::new(file.as_str()) {
                 ffi::obs_data_set_string(settings, c"preset".as_ptr(), cfile.as_ptr());
@@ -790,21 +458,7 @@ pub(crate) fn load_presets() -> Vec<PresetEntry> {
 
 pub(crate) unsafe fn read_params(settings: *mut ObsData) -> Params {
     Params {
-        input_gain_db: unsafe { ffi::obs_data_get_double(settings, c"input_gain_db".as_ptr()) }
-            as f32,
         hpf_hz: unsafe { ffi::obs_data_get_double(settings, c"hpf_hz".as_ptr()) } as f32,
-
-        gate_enabled: unsafe { ffi::obs_data_get_bool(settings, c"gate_enabled".as_ptr()) },
-        gate_threshold_db: unsafe {
-            ffi::obs_data_get_double(settings, c"gate_threshold_db".as_ptr())
-        } as f32,
-        gate_ratio: unsafe { ffi::obs_data_get_double(settings, c"gate_ratio".as_ptr()) } as f32,
-        gate_attack_ms: unsafe { ffi::obs_data_get_double(settings, c"gate_attack_ms".as_ptr()) }
-            as f32,
-        gate_release_ms: unsafe { ffi::obs_data_get_double(settings, c"gate_release_ms".as_ptr()) }
-            as f32,
-        gate_hold_ms: unsafe { ffi::obs_data_get_double(settings, c"gate_hold_ms".as_ptr()) }
-            as f32,
 
         pitch_semitones: unsafe { ffi::obs_data_get_double(settings, c"pitch_semitones".as_ptr()) }
             as f32,
@@ -819,30 +473,6 @@ pub(crate) unsafe fn read_params(settings: *mut ObsData) -> Params {
             ffi::obs_data_get_double(settings, c"formant_semitones".as_ptr())
         } as f32,
 
-        output_gain_db: unsafe { ffi::obs_data_get_double(settings, c"output_gain_db".as_ptr()) }
-            as f32,
-        tone_low_db: unsafe { ffi::obs_data_get_double(settings, c"tone_low_db".as_ptr()) } as f32,
-        tone_mid_db: unsafe { ffi::obs_data_get_double(settings, c"tone_mid_db".as_ptr()) } as f32,
-        tone_high_db: unsafe { ffi::obs_data_get_double(settings, c"tone_high_db".as_ptr()) }
-            as f32,
-        compressor_enabled: unsafe {
-            ffi::obs_data_get_bool(settings, c"compressor_enabled".as_ptr())
-        },
-        compressor_threshold_db: unsafe {
-            ffi::obs_data_get_double(settings, c"compressor_threshold_db".as_ptr())
-        } as f32,
-        compressor_ratio: unsafe {
-            ffi::obs_data_get_double(settings, c"compressor_ratio".as_ptr())
-        } as f32,
-        compressor_attack_ms: unsafe {
-            ffi::obs_data_get_double(settings, c"compressor_attack_ms".as_ptr())
-        } as f32,
-        compressor_release_ms: unsafe {
-            ffi::obs_data_get_double(settings, c"compressor_release_ms".as_ptr())
-        } as f32,
-        compressor_makeup_db: unsafe {
-            ffi::obs_data_get_double(settings, c"compressor_makeup_db".as_ptr())
-        } as f32,
         bypass: unsafe { ffi::obs_data_get_bool(settings, c"bypass".as_ptr()) },
     }
 }

@@ -92,11 +92,6 @@ fn run() -> Result<(), String> {
             formant_independent: true,
             formant_semitones: formant,
             hpf_hz: 100.0,
-            tone_low_db: 0.0,
-            tone_mid_db: 0.0,
-            tone_high_db: 0.0,
-            compressor_enabled: false,
-            output_gain_db: 0.0,
             ..Params::default()
         });
         chain.process(&mut shifted);
