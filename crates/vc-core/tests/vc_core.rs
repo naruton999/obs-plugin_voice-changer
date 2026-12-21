@@ -230,6 +230,30 @@ fn female_psola() -> Params {
 }
 
 #[test]
+fn psola_rejects_subharmonic_octave_down() {
+    let len = 96_000;
+    let input: Vec<f32> = (0..len)
+        .map(|i| {
+            let t = i as f32 / SR;
+            0.1 * ((TAU * 148.0 * t).sin() + 0.1 * (TAU * 74.0 * t + 0.3).sin())
+        })
+        .collect();
+    let mut chain = VoiceChanger::new(SR, 4096);
+    chain.set_params(female_psola());
+    let out = process_blocks(&mut chain, &input, 480);
+    let start = (0.50 * SR) as usize;
+    let end = (0.90 * SR) as usize;
+    let segment = &out[start..end];
+    let expected = 148.0 * 2f32.powf(11.0 / 12.0);
+    let expected_energy = goertzel(segment, expected, SR);
+    let octave_down_energy = goertzel(segment, expected * 0.5, SR);
+    assert!(
+        expected_energy > octave_down_energy * 5.0,
+        "expected = {expected_energy}, octave down = {octave_down_energy}"
+    );
+}
+
+#[test]
 fn psola_tracks_high_notes() {
     // 600 Hz is above the old 400 Hz tracker limit. It must still be shifted
     // by +11 semitones rather than falling back to the fixed grain spacing.
