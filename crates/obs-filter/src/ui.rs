@@ -14,7 +14,7 @@ const LOG_INFO: c_int = 300;
 
 /// Presets compiled into the plugin so the list is never empty, even when the
 /// data folder or preset files are missing.
-const BUILTIN_PRESETS: [(&str, &str); 2] = [
+const BUILTIN_PRESETS: [(&str, &str); 3] = [
     (
         "general-female",
         include_str!("../../../presets/general-female.toml"),
@@ -23,6 +23,7 @@ const BUILTIN_PRESETS: [(&str, &str); 2] = [
         "general-male",
         include_str!("../../../presets/general-male.toml"),
     ),
+    ("calm-male", include_str!("../../../presets/calm-male.toml")),
 ];
 
 pub(crate) unsafe extern "C" fn get_defaults(settings: *mut ObsData) {
@@ -46,6 +47,7 @@ pub(crate) unsafe extern "C" fn get_defaults(settings: *mut ObsData) {
                 defaults.phase_vocoder,
             );
             ffi::obs_data_set_default_bool(settings, c"psola".as_ptr(), defaults.psola);
+            ffi::obs_data_set_default_bool(settings, c"granular".as_ptr(), defaults.granular);
             ffi::obs_data_set_default_bool(
                 settings,
                 c"formant_enabled".as_ptr(),
@@ -183,11 +185,16 @@ pub(crate) unsafe extern "C" fn get_properties(data: *mut c_void) -> *mut ObsPro
                 c"高品質モード（フェーズボコーダ・任意）".as_ptr(),
             );
             ffi::obs_properties_add_bool(props, c"psola".as_ptr(), c"自然な声（PSOLA）".as_ptr());
+            ffi::obs_properties_add_bool(
+                props,
+                c"granular".as_ptr(),
+                c"高精細グレイン（PSOLA）".as_ptr(),
+            );
 
             let formant = ffi::obs_properties_add_float_slider(
                 props,
                 c"formant_semitones".as_ptr(),
-                c"フォルマント（±7 半音でクランプ）".as_ptr(),
+                c"フォルマント（±12 半音）".as_ptr(),
                 -12.0,
                 12.0,
                 0.1,
@@ -322,6 +329,7 @@ unsafe extern "C" fn apply_preset(
             );
             ffi::obs_data_set_bool(settings, c"phase_vocoder".as_ptr(), preset.phase_vocoder);
             ffi::obs_data_set_bool(settings, c"psola".as_ptr(), preset.psola);
+            ffi::obs_data_set_bool(settings, c"granular".as_ptr(), preset.granular);
             ffi::obs_data_set_bool(
                 settings,
                 c"formant_enabled".as_ptr(),
@@ -470,6 +478,7 @@ pub(crate) unsafe fn read_params(settings: *mut ObsData) -> Params {
             as f32,
         phase_vocoder: unsafe { ffi::obs_data_get_bool(settings, c"phase_vocoder".as_ptr()) },
         psola: unsafe { ffi::obs_data_get_bool(settings, c"psola".as_ptr()) },
+        granular: unsafe { ffi::obs_data_get_bool(settings, c"granular".as_ptr()) },
 
         formant_enabled: unsafe { ffi::obs_data_get_bool(settings, c"formant_enabled".as_ptr()) },
         formant_independent: unsafe {

@@ -1,7 +1,7 @@
 /// Preset values loaded from `presets/*.toml`.
 ///
-/// Only the fields used by this plugin are stored. Unknown fields and the
-/// `[reference]` section are ignored so that presets remain forward compatible.
+/// Only the fields used by this plugin are stored. Unknown fields and sections
+/// are ignored so that presets remain forward compatible.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Preset {
     pub hpf_hz: f32,
@@ -9,6 +9,7 @@ pub(crate) struct Preset {
     pub pitch_semitones: f32,
     pub phase_vocoder: bool,
     pub psola: bool,
+    pub granular: bool,
 
     pub formant_enabled: bool,
     /// When false, formants follow the pitch shift instead of using
@@ -24,6 +25,7 @@ impl Default for Preset {
             pitch_semitones: 0.0,
             phase_vocoder: false,
             psola: false,
+            granular: false,
             formant_enabled: true,
             formant_independent: true,
             formant_semitones: 0.0,
@@ -100,6 +102,9 @@ pub(crate) fn parse(text: &str) -> Result<Preset, String> {
             "pitch" if key == "psola" => {
                 preset.psola = value == "true";
             }
+            "pitch" if key == "granular" => {
+                preset.granular = value == "true";
+            }
             "formant" => match key {
                 "enabled" => preset.formant_enabled = value == "true",
                 "independent" => preset.formant_independent = value == "true",
@@ -136,9 +141,25 @@ mod tests {
         assert_eq!(preset.pitch_semitones, 11.0);
         assert!(!preset.phase_vocoder);
         assert!(preset.psola);
+        assert!(!preset.granular);
         assert!(preset.formant_enabled);
         assert!(preset.formant_independent);
         assert_eq!(preset.formant_semitones, 5.0);
+    }
+
+    #[test]
+    fn parses_calm_male() {
+        let text = include_str!("../../../presets/calm-male.toml");
+        let preset = parse(text).unwrap();
+        assert_eq!(parse_name(text).as_deref(), Some("落ち着いた男性"));
+        assert_eq!(preset.hpf_hz, 80.0);
+        assert_eq!(preset.pitch_semitones, -3.0);
+        assert!(!preset.phase_vocoder);
+        assert!(preset.psola);
+        assert!(preset.granular);
+        assert!(preset.formant_enabled);
+        assert!(preset.formant_independent);
+        assert_eq!(preset.formant_semitones, -2.0);
     }
 
     #[test]
@@ -160,6 +181,7 @@ mod tests {
         for text in [
             include_str!("../../../presets/general-female.toml"),
             include_str!("../../../presets/general-male.toml"),
+            include_str!("../../../presets/calm-male.toml"),
         ] {
             parse(text).unwrap();
         }

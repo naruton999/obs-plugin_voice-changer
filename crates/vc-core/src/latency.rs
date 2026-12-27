@@ -1,4 +1,5 @@
 use crate::params::Params;
+use crate::stages::granular::granular_latency_samples_for;
 use crate::stages::psola::latency_samples_for;
 
 const PITCH_WINDOW_SECONDS: f64 = 0.040;
@@ -22,7 +23,11 @@ pub fn estimated_latency_samples(sample_rate: f32, params: &Params) -> usize {
     let window = (PITCH_WINDOW_SECONDS * sample_rate as f64).round().max(1.0) as usize;
 
     if params.psola {
-        return latency_samples_for(sample_rate);
+        return if params.granular {
+            granular_latency_samples_for(sample_rate)
+        } else {
+            latency_samples_for(sample_rate)
+        };
     }
 
     let formant_target = if params.formant_independent {

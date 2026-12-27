@@ -1,7 +1,5 @@
 schema_version = 1
 name = "一般男性"
-description = "地声を整える男性用。ピッチ変更なし（HPF 80Hz）"
-created = "2026-11-22"
 
 [input]
 hpf_hz = 80.0
@@ -10,14 +8,9 @@ hpf_hz = 80.0
 semitones = 0.0
 phase_vocoder = false
 psola = false
+granular = false
 
 [formant]
 enabled = false
 independent = true
 semitones = 0.0
-
-# 本プラグインでは適用しない（OBS 標準フィルタ用の参考値）
-[reference]
-low_shelf = { freq = 250.0, gain_db = 1.0 }
-high_shelf = { freq = 5000.0, gain_db = -1.0 }
-comp = { threshold_db = -20.0, ratio = 2.5, attack_ms = 10.0, release_ms = 150.0, makeup_db = 1.0 }
