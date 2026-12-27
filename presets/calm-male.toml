@@ -1,0 +1,16 @@
+schema_version = 1
+name = "落ち着いた男性"
+
+[input]
+hpf_hz = 80.0
+
+[pitch]
+semitones = -3.0
+phase_vocoder = false
+psola = true
+granular = true
+
+[formant]
+enabled = true
+independent = true
+semitones = -2.0
