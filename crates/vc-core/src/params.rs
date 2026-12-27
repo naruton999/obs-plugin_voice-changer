@@ -10,6 +10,8 @@ pub struct Params {
     pub phase_vocoder: bool,
     /// Selects the PSOLA pitch engine. Formants are shifted inside the grains.
     pub psola: bool,
+    /// Selects the high-fidelity granular PSOLA engine when `psola` is true.
+    pub granular: bool,
 
     pub formant_enabled: bool,
     pub formant_independent: bool,
@@ -26,6 +28,7 @@ impl Default for Params {
             pitch_semitones: 0.0,
             phase_vocoder: false,
             psola: false,
+            granular: false,
             formant_enabled: true,
             formant_independent: false,
             formant_semitones: 0.0,
@@ -49,6 +52,7 @@ impl Params {
             ),
             phase_vocoder: self.phase_vocoder,
             psola: self.psola,
+            granular: self.granular,
             formant_enabled: self.formant_enabled,
             formant_independent: self.formant_independent,
             formant_semitones: clamp(
@@ -80,6 +84,7 @@ mod tests {
         assert_eq!(p.pitch_semitones, 0.0);
         assert!(!p.phase_vocoder);
         assert!(!p.psola);
+        assert!(!p.granular);
         assert!(p.formant_enabled);
         assert!(!p.formant_independent);
         assert_eq!(p.formant_semitones, 0.0);

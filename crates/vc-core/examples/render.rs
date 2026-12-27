@@ -1,11 +1,12 @@
 //! Offline renderer used to audition the DSP chain against a WAV file.
 //!
 //! ```text
-//! cargo run -p vc-core --example render -- in.wav out.wav --pitch 12 --formant 4.4
+//! cargo run -p vc-core --example render -- in.wav out.wav --psola --granular --pitch 12 --formant 4.32
 //! ```
 //!
-//! WSOLA is the default pitch engine; pass `--pv` to audition the phase
-//! vocoder instead. The stereo input is processed as a single mid signal, the
+//! WSOLA is the default pitch engine; pass `--psola` for PSOLA, `--granular`
+//! for the high-fidelity granular PSOLA engine, or `--pv` for the phase
+//! vocoder. The stereo input is processed as a single mid signal, the
 //! same way the plugin links near-identical channels.
 //!
 //! This is a development tool, not part of the OBS plugin.
@@ -76,6 +77,7 @@ fn params_from_args(args: &[String]) -> Params {
         pitch_semitones: value(args, "--pitch", 0.0),
         phase_vocoder: args.iter().any(|arg| arg == "--pv"),
         psola: args.iter().any(|arg| arg == "--psola"),
+        granular: args.iter().any(|arg| arg == "--granular"),
         formant_enabled: !args.iter().any(|arg| arg == "--formant-off"),
         formant_independent,
         formant_semitones: value(args, "--formant", 0.0),

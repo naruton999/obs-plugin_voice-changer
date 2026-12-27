@@ -1,4 +1,5 @@
 pub(crate) mod formant;
+pub(crate) mod granular;
 pub(crate) mod hpf;
 pub(crate) mod lowpass;
 pub(crate) mod pitch;

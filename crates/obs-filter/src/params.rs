@@ -14,6 +14,7 @@ pub(crate) struct AtomicParams {
     pitch_semitones: AtomicU32,
     phase_vocoder: AtomicBool,
     psola: AtomicBool,
+    granular: AtomicBool,
 
     formant_enabled: AtomicBool,
     formant_independent: AtomicBool,
@@ -29,6 +30,7 @@ impl AtomicParams {
             pitch_semitones: AtomicU32::new(0),
             phase_vocoder: AtomicBool::new(false),
             psola: AtomicBool::new(false),
+            granular: AtomicBool::new(false),
             formant_enabled: AtomicBool::new(false),
             formant_independent: AtomicBool::new(false),
             formant_semitones: AtomicU32::new(0),
@@ -47,6 +49,7 @@ impl AtomicParams {
         self.phase_vocoder
             .store(params.phase_vocoder, Ordering::Relaxed);
         self.psola.store(params.psola, Ordering::Relaxed);
+        self.granular.store(params.granular, Ordering::Relaxed);
 
         self.formant_enabled
             .store(params.formant_enabled, Ordering::Relaxed);
@@ -64,6 +67,7 @@ impl AtomicParams {
             pitch_semitones: f32::from_bits(self.pitch_semitones.load(Ordering::Relaxed)),
             phase_vocoder: self.phase_vocoder.load(Ordering::Relaxed),
             psola: self.psola.load(Ordering::Relaxed),
+            granular: self.granular.load(Ordering::Relaxed),
             formant_enabled: self.formant_enabled.load(Ordering::Relaxed),
             formant_independent: self.formant_independent.load(Ordering::Relaxed),
             formant_semitones: f32::from_bits(self.formant_semitones.load(Ordering::Relaxed)),
@@ -82,6 +86,7 @@ mod tests {
             pitch_semitones: 3.5,
             phase_vocoder: true,
             psola: true,
+            granular: true,
             formant_enabled: false,
             formant_independent: true,
             formant_semitones: 2.5,

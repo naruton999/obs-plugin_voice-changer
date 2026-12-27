@@ -2,6 +2,7 @@ use crate::params::Params;
 use crate::smooth::LinearSmoother;
 use crate::stages::DspStage;
 use crate::stages::formant::FormantStage;
+use crate::stages::granular::GranularPitch;
 use crate::stages::hpf::HighPassStage;
 use crate::stages::pitch::PitchStage;
 use crate::stages::psola::PsolaPitch;
@@ -25,8 +26,10 @@ pub struct VoiceChanger {
     pitch: PitchStage,
     pv_pitch: PhaseVocoderPitch,
     psola: PsolaPitch,
+    granular: GranularPitch,
     phase_vocoder: bool,
     psola_active: bool,
+    granular_active: bool,
     formant: FormantStage,
     formant_active: bool,
     soft_clip: SoftClipStage,
@@ -64,8 +67,10 @@ impl VoiceChanger {
             pitch: PitchStage::new(sample_rate, max_block_size),
             pv_pitch: PhaseVocoderPitch::new(sample_rate, max_block_size),
             psola: PsolaPitch::new(sample_rate, max_block_size),
+            granular: GranularPitch::new(sample_rate, max_block_size),
             phase_vocoder: false,
             psola_active: false,
+            granular_active: false,
             formant: FormantStage::new(sample_rate, max_block_size),
             formant_active: false,
             soft_clip: SoftClipStage::new(),
@@ -112,6 +117,9 @@ impl VoiceChanger {
     /// formant stage.
     #[must_use]
     pub fn latency_samples(&self) -> usize {
+        if self.granular_active {
+            return self.granular.latency_samples();
+        }
         if self.psola_active {
             return self.psola.latency_samples();
         }
@@ -159,17 +167,21 @@ impl VoiceChanger {
         self.pitch.set_semitones(params.pitch_semitones);
         // PSOLA shifts formants inside its grains, so its formant control is
         // the desired total shift rather than a pitch-compensated difference.
-        self.psola.set_params(
-            params.pitch_semitones,
-            if params.formant_enabled {
-                params.formant_semitones
-            } else {
-                0.0
-            },
-        );
-        if params.psola != self.psola_active {
-            self.psola_active = params.psola;
+        let psola_formant = if params.formant_enabled {
+            params.formant_semitones
+        } else {
+            0.0
+        };
+        self.psola.set_params(params.pitch_semitones, psola_formant);
+        self.granular
+            .set_params(params.pitch_semitones, psola_formant);
+        let desired_psola = params.psola && !params.granular;
+        let desired_granular = params.psola && params.granular;
+        if desired_psola != self.psola_active || desired_granular != self.granular_active {
+            self.psola_active = desired_psola;
+            self.granular_active = desired_granular;
             self.psola.reset();
+            self.granular.reset();
             self.pitch.reset();
             self.pv_pitch.reset();
             self.formant.reset();
@@ -194,8 +206,10 @@ impl VoiceChanger {
             self.pv_pitch.reset();
             self.formant.reset();
         }
-        let formant_active =
-            !self.psola_active && params.formant_enabled && formant_stage.abs() > 1e-6;
+        let formant_active = !self.psola_active
+            && !self.granular_active
+            && params.formant_enabled
+            && formant_stage.abs() > 1e-6;
         if formant_active != self.formant_active {
             self.formant_active = formant_active;
             self.formant.reset();
@@ -232,8 +246,14 @@ impl VoiceChanger {
             self.dry_pos = (self.dry_pos + 1) % DRY_DELAY_CAPACITY;
         }
 
-        self.hpf.process(buf);
-        if self.psola_active {
+        // The granular engine's comb detector is sensitive to the phase of
+        // even a 20 Hz high-pass, so its 20 Hz low-cut setting is a bypass.
+        if !(self.granular_active && self.params.hpf_hz <= 20.0) {
+            self.hpf.process(buf);
+        }
+        if self.granular_active {
+            self.granular.process(buf);
+        } else if self.psola_active {
             self.psola.process(buf);
         } else if self.phase_vocoder {
             self.pv_pitch.process(buf);
@@ -243,7 +263,11 @@ impl VoiceChanger {
         if self.formant_active {
             self.formant.process(buf);
         }
-        self.soft_clip.process(buf);
+        // The granular engine includes its own gain and soft-clip output
+        // stage, so the generic limiter would colour the result a second time.
+        if !self.granular_active {
+            self.soft_clip.process(buf);
+        }
 
         if need_dry {
             let dry = &self.dry_buf[..len];
@@ -268,6 +292,7 @@ impl VoiceChanger {
         self.pitch.reset();
         self.pv_pitch.reset();
         self.psola.reset();
+        self.granular.reset();
         self.formant.reset();
         self.soft_clip.reset();
         self.dry_delay.fill(0.0);
